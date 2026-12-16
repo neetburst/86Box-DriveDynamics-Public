@@ -1,6 +1,11 @@
 // Launch in test mode without opening the default browser.
 const {spawn}=require('node:child_process'),path=require('node:path'),assert=require('node:assert/strict');
-const app=spawn(path.resolve(process.argv[2]||'outputs/Drive-Atlas-Live/DriveAtlas.exe'),['--test'],{windowsHide:true});
+const exe=process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname,'build','DriveAtlas.exe');
+const romDir=process.env['86BOX_STORAGE_ROMS'] || path.join(path.dirname(exe),'roms','hdd','st506');
+const st225=path.resolve(romDir,'ST225-reconstructed.bin');
+assert(require('node:fs').existsSync(st225),
+       'The firmware regression needs '+st225+'. Set 86BOX_STORAGE_ROMS to your 86Box roms/hdd/st506 directory.');
+const app=spawn(exe,['--test'],{windowsHide:true,env:{...process.env,'86BOX_STORAGE_ROMS':path.dirname(st225)}});
 app.once('exit',code=>{if(code)process.exitCode=code});
 app.stdout.once('data',async data=>{
  try{

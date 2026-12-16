@@ -25,4 +25,4 @@ The controller readout distinguishes ROM, PROM, reduced control and fallback. To
 
 ## Building Drive Atlas
 
-Use 64-bit Windows, MSYS2 UCRT64 with GCC, CMake and Ninja, plus Node.js. The renderer dependencies are included. Run build.ps1 in PowerShell, then launch build/DriveAtlas.exe. The optional test command is **node test.cjs build/DriveAtlas.exe** with Node 22 or later. It exercises all media and checks the ST-225 startup against the recorded DLL events.
+Use 64-bit Windows, MSYS2 UCRT64 with GCC, CMake and Ninja, plus Node.js. The renderer dependencies are included. Run build.ps1 in PowerShell, then launch build/DriveAtlas.exe. The optional regression needs Node 22 or later and the ST-225 firmware. Set `86BOX_STORAGE_ROMS` as described above, then run `node test.cjs` from this directory. The test exercises all media and checks ST-225 startup timing and step counts. For a custom build directory, pass the path to DriveAtlas.exe as the first argument.

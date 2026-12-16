@@ -20,10 +20,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config \
             libsqlite3-dev libzstd-dev libfreetype-dev libgles2-mesa-dev libsdl2-dev libpng-dev \
-            librtmidi-dev libopenal-dev libslirp-dev libfluidsynth-dev libvdeplug-dev \
+            librtmidi-dev libopenal-dev libslirp-dev libfluidsynth-dev fluidsynth libvdeplug-dev \
             libserialport-dev libarchive-dev libevdev-dev libxkbcommon-x11-dev libvulkan-dev \
             qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools \
-            qt6-translations-l10n
+            qt6-translations-l10n qt6-qpa-plugins
       - name: Build the C engine, conversion tools and Qt viewer
         run: |
           cmake -S src/storage/physical -B engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_VIEWER=ON

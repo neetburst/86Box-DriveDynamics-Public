@@ -23,7 +23,7 @@ jobs:
             librtmidi-dev libopenal-dev libslirp-dev libfluidsynth-dev fluidsynth libvdeplug-dev \
             libserialport-dev libarchive-dev libevdev-dev libxkbcommon-x11-dev libvulkan-dev \
             qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools \
-            qt6-translations-l10n qt6-qpa-plugins
+            qt6-translations-l10n qt6-qpa-plugins libgtest-dev
       - name: Build the C engine, conversion tools and Qt viewer
         run: |
           cmake -S src/storage/physical -B engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_VIEWER=ON
@@ -48,6 +48,11 @@ jobs:
             -DPHYSICAL_STORAGE=ON -DBUILD_TESTING=OFF -DDISCORD=OFF
           cmake --build build --parallel 4
           cmake --install build --prefix "$RUNNER_TEMP/installed"
+      - name: Test IDE cached reads while the actuator is moving
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON
+          cmake --build build --parallel 4 --target pcmcia_cf_tests
+          ctest --test-dir build/tests/pcmcia -R '^Pcmcia\.cf$' --no-tests=error --output-on-failure
       - name: Check relocated executable and launch without a VM
         run: |
           mv "$RUNNER_TEMP/installed" "$RUNNER_TEMP/relocated"

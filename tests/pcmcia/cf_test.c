@@ -17,6 +17,10 @@
 #include <86box/pcmcia.h>
 #include <86box/plat.h>
 #include <86box/plat_unused.h>
+#ifdef PHYSICAL_STORAGE
+#    include <86box/storage_physics.h>
+extern uint8_t ide_test_pins;
+#endif
 
 extern const device_t pccard_cf_device;
 extern void ide_test_run_timer(void);
@@ -100,6 +104,35 @@ test_fixed_disk(void *board)
         CHECK(ide_readw(0, board) == 0x4321);
     CHECK(ide_readb(7, board) == 0x50);
 }
+
+#ifdef PHYSICAL_STORAGE
+static void
+test_cached_read_multiple(void *board)
+{
+    /* The Award BIOS reads LBA 0 while the head is still moving. The
+       drive cache already holds the data and the host requires DSC. */
+    hdd[0].speed_preset = 1;
+    ide_test_pins = 0;
+    CHECK(ide_read_alt_status(0, board) == 0x80);
+    ide_test_pins = STORAGE_BOTH;
+    ide_writeb(2, 8, board);
+    ide_writeb(7, 0xc6, board); /* SET MULTIPLE MODE */
+    CHECK(ide_readb(7, board) == 0x50);
+    ide_writeb(2, 1, board);
+    ide_writeb(3, 1, board);
+    ide_writeb(7, 0xc4, board); /* READ MULTIPLE */
+    CHECK(ide_read_alt_status(0, board) & 0x80);
+    ide_test_pins = STORAGE_DRDY;
+    ide_test_run_timer();
+    CHECK(ide_read_alt_status(0, board) == 0x58);
+    CHECK(ide_readb(7, board) == 0x58);
+    for (int i = 0; i < 256; ++i)
+        CHECK(ide_readw(0, board) == 0x4321);
+    CHECK(ide_readb(7, board) == 0x50);
+    ide_test_pins = STORAGE_BOTH;
+    hdd[0].speed_preset = 0;
+}
+#endif
 
 int
 main(void)
@@ -235,6 +268,9 @@ main(void)
     pccard_cf_device.close(dev);
     CHECK(!card);
     test_fixed_disk(fixed);
+#ifdef PHYSICAL_STORAGE
+    test_cached_read_multiple(fixed);
+#endif
     ide_xtide_close();
     remove(image);
     printf("CompactFlash test: %d failures\n", failures);

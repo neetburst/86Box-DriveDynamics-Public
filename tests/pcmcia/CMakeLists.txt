@@ -75,6 +75,9 @@ if(BUILD_TESTING)
         ${PROJECT_SOURCE_DIR}/src/cpu
         ${PROJECT_BINARY_DIR}/src/include
     )
+    if(PHYSICAL_STORAGE)
+        target_compile_definitions(pcmcia_cf_tests PRIVATE PHYSICAL_STORAGE)
+    endif()
     if(NOT WIN32)
         target_compile_definitions(pcmcia_cf_tests PRIVATE _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE=1 _LARGEFILE64_SOURCE=1)
     endif()

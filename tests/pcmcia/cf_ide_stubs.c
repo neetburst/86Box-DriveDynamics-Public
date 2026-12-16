@@ -32,6 +32,9 @@
 #include <86box/thread.h>
 #include <86box/ui.h>
 #include <86box/plat_unused.h>
+#ifdef PHYSICAL_STORAGE
+#    include <86box/storage_physics.h>
+#endif
 
 int machine;
 const machine_t machines[1];
@@ -47,6 +50,22 @@ lpt_port_t lpt_ports[PARALLEL_MAX];
 
 static pc_timer_t *pending_timer;
 static uint8_t fixed_sector[512];
+
+#ifdef PHYSICAL_STORAGE
+uint8_t ide_test_pins = STORAGE_BOTH;
+
+uint8_t
+storage_physics_hdd_lines(unsigned id)
+{
+    if (id != 0)
+        abort();
+    return ide_test_pins;
+}
+
+int storage_physics_atapi_pending(UNUSED(struct ide_s *ide)) { abort(); }
+double hdd_timing_surface(UNUSED(hard_disk_t *disk), UNUSED(uint32_t addr),
+                          UNUSED(uint32_t len), UNUSED(int format)) { abort(); }
+#endif
 
 void
 ide_test_run_timer(void)

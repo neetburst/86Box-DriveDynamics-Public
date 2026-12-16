@@ -3406,12 +3406,16 @@ ide_status(ide_t *ide, UNUSED(ide_t *ide_other), UNUSED(int ch))
         ret = ide->tf->atastat;
 #ifdef PHYSICAL_STORAGE
         if (ide_is_fixed_hdd(ide) && hdd[ide->hdd_num].speed_preset) {
-            uint8_t pins = storage_physics_hdd_lines(ide->hdd_num);
-            /* A spinning-up ATA device is busy. A zero status would
-             * look like an empty bus. Leave data and errors serviceable. */
-            if (!(pins & STORAGE_DRDY) && !(ret & (ERR_STAT | DRQ_STAT)))
-                ret |= BUSY_STAT;
-            ret &= ~STORAGE_BOTH | pins;
+            const uint8_t pins = storage_physics_hdd_lines(ide->hdd_num);
+            /* ATA reports command status, not the raw ST-506 pins. A cache
+             * hit can finish while read-ahead is moving the actuator.
+             * Clearing DSC then makes some BIOSes reject a valid sector. */
+            if (!(ret & (ERR_STAT | DRQ_STAT))) {
+                if (!(pins & STORAGE_DRDY))
+                    ret = (ret & ~STORAGE_BOTH) | BSY_STAT;
+                else if ((ide->command & 0xf0) == WIN_SEEK || (ide->command & 0xf0) == WIN_RECAL)
+                    ret &= ~STORAGE_DSC | pins;
+            }
         }
 #endif
         if (ide->type == IDE_ATAPI)

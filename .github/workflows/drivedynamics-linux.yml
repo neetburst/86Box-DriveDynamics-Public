@@ -26,8 +26,12 @@ jobs:
             qt6-translations-l10n qt6-qpa-plugins libgtest-dev
       - name: Build the C engine, conversion tools and Qt viewer
         run: |
-          cmake -S src/storage/physical -B engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_VIEWER=ON
+          # Keep missing libm dependencies visible even when GCC can inline these calls.
+          cmake -S src/storage/physical -B engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_VIEWER=ON \
+            "-DCMAKE_C_FLAGS=-fno-builtin-ceil -fno-builtin-fabs"
           cmake --build engine -j 4
+          engine/ps_demo butterfly "$RUNNER_TEMP/butterfly.wav"
+          test -s "$RUNNER_TEMP/butterfly.wav"
       - name: Check media persistence, read channel and controller timing
         run: |
           ctest --test-dir engine --output-on-failure -R '^(hdd_86h|sector_codec|controller_tracks|checkpoint|clocks|image_roundtrip)$' --no-tests=error

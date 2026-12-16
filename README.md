@@ -1,3 +1,62 @@
+# 86Box DriveDynamics
+
+A physical storage simulation for 86Box. The C engine models spindle speed, actuator travel, drive readiness, mechanical audio and magnetic recording. It can run independently or alongside the emulator.
+
+This public branch builds on [86Box master at 152653de](https://github.com/86Box/86Box/commit/152653de6e16b2703cbb121dc83a1d4986ad5d24). See [AUTHORS](AUTHORS) and [COPYING](COPYING).
+
+## Build the engine and file viewer
+
+Use a C11 compiler, CMake, Ninja, SQLite 3 and libzstd development files. The Qt 6 Widgets viewer also needs C++17. On Windows, use an MSYS2 UCRT64 toolchain. From the repository root run
+
+~~~sh
+cmake -S src/storage/physical -B build-engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_VIEWER=ON
+cmake --build build-engine
+ctest --test-dir build-engine --output-on-failure
+~~~
+
+On Windows this builds `drivedynamics.dll`, `ps_viewer.exe` and the command-line converters. Keep `ps_compact` and `ps_86h` beside the viewer. Omit `-DPS_VIEWER=ON` for a C-only build.
+
+## Linux build
+
+The emulator, DriveDynamics shared library, command-line tools and Qt 6 media viewer have Linux build targets. Drive Atlas and Drive Labeler currently use Windows APIs. The [Linux build workflow](.github/workflows/drivedynamics-linux.yml) lists the Ubuntu development packages and runs focused storage tests. Use the same Qt 6 and SDL 2 configuration locally.
+
+~~~sh
+cmake -S . -B build --preset regular -DQT=ON -DUSE_QT6=ON -DSDL2=ON -DPHYSICAL_STORAGE=ON -DBUILD_TESTING=OFF -DDISCORD=OFF
+cmake --build build --parallel
+cmake --install build --prefix "$PWD/installed"
+./installed/bin/86Box --help
+~~~
+
+The Linux executable loads `86box_storage.so` relative to the installed `bin` directory. Keep the installation tree together when moving it. Use the standalone instructions above for the optional viewer and tools.
+
+## Run with 86Box
+
+Follow the upstream build instructions below and add `-DPHYSICAL_STORAGE=ON` to the emulator's CMake configuration. The host uses the same storage sources and copies the DLL beside the Windows executable. Set the following environment variables before launching 86Box as needed.
+
+| Setting | Effect |
+| --- | --- |
+| `86BOX_STORAGE_MODE=realtime` or `detailed` | Select the mechanics and sound fidelity. |
+| `86BOX_STORAGE_FLUX=tracks` or `tracks-detailed` | Enable continuous magnetic tracks for supported MFM configurations. |
+| `86BOX_STORAGE_ROMS` | Select a directory of optional drive firmware. |
+
+### Drive firmware
+
+Install the [standard 86Box ROMs](https://github.com/86Box/roms). Then merge the four files from [the DriveDynamics firmware repository](https://github.com/neetburst/86Box-DriveDynamics-ROMs/tree/main/hdd/st506) into the same ROM tree under `roms/hdd/st506/`. Keep the case of each filename. For example, an ST-412 uses `roms/hdd/st506/ST412.bin`. Leave `86BOX_STORAGE_ROMS` unset for normal operation. If set, it points directly at a directory containing those files and overrides the normal search.
+
+The ST-412, ST-225, ST-251 and MiniScribe 4020 profiles check firmware length and CRC32. If firmware is absent or invalid, 86Box uses the timing model. The ST-225 image was reconstructed from a listing and awaits comparison with a physical dump.
+
+Use a copy of your media for experiments. Only attach an 86H file to a compatible build. Match the controller, geometry and speed profile. Machine BIOS and host controller ROMs, VM disks and recordings are supplied separately.
+
+## Explore the project
+
+- [Engine and C API](src/storage/physical/physical_storage.h) and [86Box integration](src/storage/host.c)
+- [86H format, conversion and recovery](src/storage/physical/86H.md), [PSFlux viewer](src/storage/physical/PSFLUX.md) and [continuous-track model](src/storage/physical/CONTINUOUS_TRACKS.md)
+- [Drive Atlas](tools/drive-atlas/README.md) for interactive 3D mechanisms driven by an independent simulation
+- [Drive Labeler](tools/drive-labeler/README.md) for marking recordings, fitting speed curves and comparing synthesized audio
+- [Optional drive firmware names, checksums and provenance](https://github.com/neetburst/86Box-DriveDynamics-ROMs)
+
+---
+
 (We need help in developing this emulator! See https://github.com/86Box/86Box/issues/7386 for details. Any and all help is appreciated.)
 
 86Box

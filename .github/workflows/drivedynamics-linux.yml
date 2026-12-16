@@ -1,0 +1,59 @@
+name: Linux DriveDynamics
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config \
+            libsqlite3-dev libzstd-dev libfreetype-dev libgles2-mesa-dev libsdl2-dev libpng-dev \
+            librtmidi-dev libopenal-dev libslirp-dev libfluidsynth-dev libvdeplug-dev \
+            libserialport-dev libarchive-dev libevdev-dev libxkbcommon-x11-dev libvulkan-dev \
+            qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools \
+            qt6-translations-l10n
+      - name: Build the C engine, conversion tools and Qt viewer
+        run: |
+          cmake -S src/storage/physical -B engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS_VIEWER=ON
+          cmake --build engine -j 4
+      - name: Check media persistence, read channel and controller timing
+        run: |
+          ctest --test-dir engine --output-on-failure -R '^(hdd_86h|sector_codec|controller_tracks|checkpoint|clocks|image_roundtrip)$' --no-tests=error
+      - name: Fetch the verified firmware revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: neetburst/86Box-DriveDynamics-ROMs
+          ref: 6768932025a3475a4588a33e2f600b2a7fb8f5ff
+          path: firmware
+          persist-credentials: false
+      - name: Exercise all four firmware images
+        run: |
+          (cd firmware && sha256sum --check SHA256SUMS)
+          engine/ps_clock_test firmware/hdd/st506
+      - name: Build and install the Qt 6 emulator
+        run: |
+          cmake -S . -B build --preset regular -DQT=ON -DUSE_QT6=ON -DSDL2=ON \
+            -DPHYSICAL_STORAGE=ON -DBUILD_TESTING=OFF -DDISCORD=OFF
+          cmake --build build --parallel 4
+          cmake --install build --prefix "$RUNNER_TEMP/installed"
+      - name: Check relocated executable and launch without a VM
+        run: |
+          mv "$RUNNER_TEMP/installed" "$RUNNER_TEMP/relocated"
+          cd "$RUNNER_TEMP/relocated"
+          unset LD_LIBRARY_PATH
+          ldd bin/86Box | tee linked.txt
+          grep -F '86box_storage.so =>' linked.txt | grep -F "$PWD/"
+          if grep -Fq 'not found' linked.txt; then exit 1; fi
+          QT_QPA_PLATFORM=offscreen timeout 30 bin/86Box --help

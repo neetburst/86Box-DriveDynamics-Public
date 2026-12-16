@@ -44,6 +44,7 @@ extern void fdd_set_motor_enable(void *priv, int motor_enable);
 extern void fdd_do_seek(void *priv, int track);
 extern void fdd_forced_seek(void *priv, int track_diff);
 extern void fdd_seek(void *priv, int track_diff);
+extern void fdd_cancel_seek(void *priv);
 extern int  fdd_track0(void *priv);
 extern int  fdd_index(void *priv);
 extern int  fdd_getrpm(void *priv);
@@ -212,6 +213,8 @@ typedef struct fdd_ctrl_t {
     void        (*request_next_sector_id)(void *priv);
     void        (*stop_id_request)(void *priv);
     void        (*index_pulse)(void *priv);
+    /* A deferred media command need not consume a separate SEEK interrupt. */
+    int         (*needs_seek_irq)(void *priv);
 } fdd_ctrl_t;
 
 /* One command's parameters, as the controller holds them. The controller
@@ -304,6 +307,8 @@ typedef struct fdd_drive_t {
 
     pc_timer_t         poll_time;
     pc_timer_t         seek_timer;
+    uint64_t           step_ticks;
+    int                step_remaining, step_direction, step_recal;
     pc_timer_t         ready_timer;
     int                ready_spinup;
     int                notfound;

@@ -108,3 +108,25 @@ CMakeLists.txt.user
 # Python-generated caches
 __pycache__/
 *.py[cod]
+
+# Local storage builds, firmware and experiment data
+/build-*/
+/tools/drive-atlas/build/
+/tools/drive-labeler/build/
+/tools/drive-labeler/engine/
+/src/storage/physical/build/
+/tools/drive-atlas/roms/
+/roms/
+*.86h
+*.86h.*
+*.psflux
+*.psflux-*
+*.img
+*.vhd
+*.qcow2
+*.wav
+*.mp3
+*.opus
+*.mp4
+*.labels
+*.rom

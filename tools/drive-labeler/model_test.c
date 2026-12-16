@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "model.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#define CHECK(e) do { if(!(e)) {fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1;} } while(0)
+static int find(const Project *p,const char *type)
+{
+    for(int i=0;i<p->count;i++) if(!strcmp(p->labels[i].type,type)) return i;
+    return -1;
+}
+static Project p,q;
+static char text[256];
+int main(void)
+{
+    enum { R=48000, N=R*5 };
+    static float x[N];
+    double phase=0;
+    for(int k=0;k<N;k++) {
+        double t=(double)k/R;
+        double hz= t<2 ? 600*t : t<3 ? 1200 : 600*(5-t);
+        phase+=6.28318530718*hz/R;
+        x[k]=(float)(.45*sin(phase)+.014*sin(k*.067));
+    }
+    model_init(&p); p.order=20; p.heads=3; p.actuator=2; p.form_factor=3.5;
+    p.labels[p.count++]=(Label){"spinup",0,2,0,0,0};
+    p.labels[p.count++]=(Label){"steady",2,3,0,0,0};
+    p.labels[p.count++]=(Label){"spindown",3,5,0,0,0};
+    p.labels[p.count++]=(Label){"point",.5,.5,300,0,0};
+    p.labels[p.count++]=(Label){"point",1,1,1200,40,0};
+    p.labels[p.count++]=(Label){"point",1.5,1.5,900,20,0};
+    p.labels[p.count++]=(Label){"mode",1.3,1.35,810,20,0};
+    p.labels[p.count++]=(Label){"seek",2.4,2.403,0,1,0};
+    p.labels[p.count++]=(Label){"seek",2.7,2.725,1,1024,0};
+    p.labels[p.count++]=(Label){"track0",2.13,2.17,0,0,0};
+    p.labels[p.count++]=(Label){"headbang",2.18,2.23,0,0,0};
+    p.labels[p.count++]=(Label){"selftest",2.1,2.9,0,0,0};
+    p.labels[p.count++]=(Label){"ignore",1.10,1.28,0,0,0};
+    CHECK(fabs(model_curve(&p,.75)-450)<1e-8 && model_curve(&p,2.2)<0);
+    q=p;
+    for(int i=0;i<p.count;i++) if(i!=0 && i!=2) {
+        CHECK(!model_trace_range(&p,i,x,R,N,text,sizeof(text)));
+        CHECK(!memcmp(&p,&q,sizeof(p)));
+    }
+    for(int pass=0;pass<2;pass++) {
+        int idx=find(&p,pass?"spindown":"spinup");
+        CHECK(model_trace_range(&p,idx,x,R,N,text,sizeof(text)));
+        int n=0; double err=0;
+        for(int i=0;i<p.count;i++) {
+            Label a=p.labels[i];
+            if(strcmp(a.type,"trace")) continue;
+            CHECK(a.start<2 || a.start>3);
+            CHECK(a.start<1.10 || a.start>1.28);
+            if(!pass) CHECK(a.start<2);
+            if((a.start>3)==pass) {
+                n++; err+=fabs(a.value-600*(pass?5-a.start:a.start));
+            }
+        }
+        CHECK(n>20 && err/n<5);
+        printf("%s %d points, mean error %.3f Hz\n",pass?"down":"up",n,err/n);
+    }
+    for(int i=0;i<q.count;i++) {
+        int matched=0;
+        for(int j=0;j<p.count;j++) if(!memcmp(q.labels+i,p.labels+j,sizeof(Label))) matched++;
+        CHECK(matched==1);
+    }
+    CHECK(model_save("test-drive.labels",&p));
+    CHECK(model_load("test-drive.labels",&q));
+    CHECK(model_export("test-drive-a.profile",&p,x,R,N,text,sizeof(text)));
+    CHECK(model_export("test-drive-b.profile",&q,x,R,N,text,sizeof(text)));
+    FILE *a=fopen("test-drive-a.profile","rb"),*b=fopen("test-drive-b.profile","rb");
+    CHECK(a && b);
+    int ch;
+    do { ch=fgetc(a); CHECK(ch==fgetc(b)); } while(ch!=EOF);
+    fclose(a); fclose(b);
+    q=p; q.labels[0].start=-1;
+    CHECK(!model_export("bad.profile",&q,x,R,N,text,sizeof(text)));
+    CHECK(!model_load("test-drive-a.profile",&p));
+    model_init(&p);
+    p.labels[p.count++]=(Label){"spinup",0,2,0,0,0};
+    p.labels[p.count++]=(Label){"point",0,0,0,0,0};
+    p.labels[p.count++]=(Label){"trace",.5,.5,800,24,0};
+    p.labels[p.count++]=(Label){"point",1,1,600,0,0};
+    p.labels[p.count++]=(Label){"point",2,2,900,0,0};
+    CHECK(fabs(model_curve(&p,.5)-400)<1e-8);
+    p.labels[2].smooth=50;
+    CHECK(fabs(model_curve(&p,.5)-350)<1e-8);
+    CHECK(p.labels[2].value==800 && model_curve(&p,1)==600);
+    p.labels[2].smooth=p.labels[3].smooth=100;
+    CHECK(fabs(model_curve(&p,.5)-225)<1e-8);
+    CHECK(fabs(model_curve(&p,1)-450)<1e-8);
+    p.labels[p.count++]=(Label){"spindown",2.3,4,0,0,0};
+    p.labels[p.count++]=(Label){"trace",2.3,2.3,700,0,100};
+    p.labels[p.count++]=(Label){"trace",4,4,0,0,100};
+    p.labels[4].smooth=100;
+    CHECK(model_curve(&p,2)==900 && model_curve(&p,2.3)==700);
+    CHECK(model_curve(&p,2.2)<0);
+    CHECK(model_save("smoothed.labels",&p) && model_load("smoothed.labels",&q));
+    CHECK(q.labels[2].smooth==100 && q.labels[2].value==800);
+    CHECK(model_export("smoothed.profile",&q,x,R,N,text,sizeof(text)));
+    q.labels[2].smooth=101;
+    CHECK(!model_save("bad.labels",&q));
+    puts("Smoothing, harmonic conversion, pins, ramp isolation and persistence passed.");
+    puts("Scoped tracing, manual edits, exclusions, field validation and repeatable export passed.");
+    return 0;
+}

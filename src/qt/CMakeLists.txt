@@ -783,3 +783,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME DebuggerCommands COMMAND debugger_commands_tests)
 endif()
+
+if(PHYSICAL_STORAGE)
+    set_property(SOURCE qt_settingsfloppycdrom.cpp qt_settingssound.cpp APPEND PROPERTY COMPILE_DEFINITIONS PHYSICAL_STORAGE)
+endif()

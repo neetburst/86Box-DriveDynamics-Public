@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Drive Atlas · Live simulation</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171d;color:#eef6fa;font:15px/1.5 "Segoe UI",sans-serif}main{max-width:1540px;margin:auto;padding:clamp(12px,2.1vw,36px)}header,.row,.tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:clamp(24px,3vw,37px);font-weight:550;letter-spacing:-.04em}h2{font-size:21px;font-weight:550;letter-spacing:-.02em}p{color:#b6c7d2}small,b,output{font:12px/1.4 Consolas,monospace;letter-spacing:.045em}small{color:#a6bbc9;text-transform:uppercase}b,a{color:#8ee7d3}button,select{font:inherit;background:#1a2934;color:#edf6fb;border:1px solid #3b515e;border-radius:6px;padding:8px 13px;cursor:pointer}button:hover,select:hover{border-color:#99dacf}button.on,#play{background:#96ebd4;color:#102223;border-color:transparent;font-weight:600}input{accent-color:#7fe0cc;vertical-align:middle;cursor:pointer;margin:0}section{display:grid;grid-template-columns:minmax(0,1fr) 302px;border:1px solid #30414f;border-radius:13px;margin:12px 0 16px;overflow:hidden;background:#16212a}.stage{position:relative;background:radial-gradient(ellipse at center,#425568 0,#192630 82%);isolation:isolate}#view{display:block;width:100%;height:100%;position:absolute;inset:0;cursor:grab;touch-action:none}#view:active{cursor:grabbing}.float{position:absolute;top:15px;left:15px;right:15px;pointer-events:none}.float button{pointer-events:auto;font-size:13px;padding:6px 9px}.note{position:absolute;bottom:15px;left:20px;right:20px;pointer-events:none;text-shadow:0 1px 5px black}
+aside{padding:21px 19px;display:flex;flex-direction:column;justify-content:space-between;gap:16px;border-left:1px solid #30414f;min-height:clamp(545px,68vh,880px)}aside p{font-size:14px;margin-top:6px}dl{margin:0;display:grid;grid-template-columns:1fr auto;font-size:14px}dt,dd{border-bottom:1px solid #30414f;padding:5px 0;margin:0}dt{color:#acc0cb}dd{font:14px/1.5 Consolas,monospace;text-align:right}#strip{width:100%;height:70px;display:block;margin:8px 0}#scrub{flex:1;min-width:100px}#play{min-width:88px}#time{font-size:14px}.footer{border-top:1px solid #30414f;padding-top:14px;margin-top:19px;color:#a6bbc9;font-size:13px}.tools{justify-content:flex-start}.tools label{display:flex;align-items:center;gap:9px}#desc{min-height:60px}a{text-underline-offset:3px}#views{gap:6px;margin-top:16px}#views button{font-size:14px;padding:7px 12px}#markers{position:absolute;inset:0;pointer-events:none}#markers button{position:absolute;transform:translate(-50%,-50%);border-radius:100%;width:21px;height:21px;padding:0;display:grid;place-items:center;background:#e8fff9;color:#102826;box-shadow:0 0 0 4px #72eed755,0 1px 5px #000b;font:bold 11px Consolas;pointer-events:auto}#markers button:hover{background:#ffd293}#markers button.selected{background:#ffbc58}#part{width:100%;font-size:14px;padding:6px}#note{font-size:12px;color:#a7bac5}#micro{font-weight:600}#info{min-height:46px;font-size:13px}
+@media(max-width:850px){section{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid #30414f;min-height:auto}#desc{min-height:auto}.stage{height:clamp(380px,65vw,570px)}.note{font-size:10px}.tools{gap:7px}.tools button{padding:7px}main{padding:12px}}
+
+[hidden]{display:none!important}
+#printing{margin:12px 0 0;padding:10px 12px;border-radius:8px;background:#1a2934}
+#printing button,#printing select{font-size:14px;padding:5px 10px;background:#15222c}
+#printing .tools{gap:9px}#printing label{font-size:13px;color:#c0d0dc}
+#adjust{padding-top:10px}#adjust input{width:93px}#status{font-size:13px;color:#b9d1db}
+#face{color:#96ebd4}#listen{min-width:106px}
+/*STYLE*/
+</style>
+<main><header><div><b>86BOX &nbsp; / &nbsp; STORAGE LAB</b><h1>Drive Atlas</h1></div>
+<div class="tools"><select id="device" aria-label="Drive mechanism"></select><select id="profile" aria-label="Engine profile"></select><select id="quality" aria-label="Engine fidelity"><option value="1">Detailed</option><option value="0">Real time</option></select><a id="micro" target="_blank" rel="noopener">Surface ↗</a></div></header>
+<div id="error" role="alert" hidden></div>
+<div id="bench" class="tools">
+<button id="cycle" title="Cold start, firmware test or head travel, and power off">Run cycle</button><button id="power">Power on</button><button id="sweep">Butterfly</button>
+<label>Position <input type="range" min="0" max="1000" value="800" id="position"><output id="goal">80%</output></label>
+<select id="gate" aria-label="Access mode"><option value="1">Read</option><option value="2">Write</option><option value="0">Idle</option></select><button id="seek">Seek</button>
+<label id="optical" hidden>Disc speed <select id="multiple"><option value="1">1×</option><option value="2">2×</option><option selected value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select></label>
+<label title="Slow the displayed spindle only. Engine time and head motion stay unchanged."><input type="checkbox" id="strobe">Slow rotor</label>
+</div>
+<nav class="tools" id="views"></nav>
+<details id="flux" hidden>
+<summary>Magnetic recording bench <small id="fluxTitle"></small></summary>
+<div class="scopeGrid">
+<div class="knobs">
+<div class="row"><small>Write</small><select id="format" aria-label="Channel code"><option value="1">MFM</option><option value="2">RLL (2,7)</option></select></div>
+<label>Head current <output id="maVal"></output><input id="ma" type="range" min="0" max="60" value="35"></label>
+<label>Travel from outer edge <output id="travelVal"></output><input id="travel" type="range" min="0" max="100" value="60"></label>
+<button id="record">Record test sector</button>
+<small>Read back</small>
+<label>Head offset <output id="offsetVal"></output><input id="offset" type="range" min="0" max="150" value="0"></label>
+<label>Extra spacing <output id="gapVal"></output><input id="gap" type="range" min="0" max="2000" step="10" value="0"></label>
+<label>Recording age <output id="ageVal"></output><input id="age" type="range" min="0" max="100" value="0"></label>
+</div>
+<div class="scopePlot">
+<div class="row"><h2>Write current &amp; readback</h2><b id="verdict" role="status"></b></div>
+<canvas id="wave" width="1600" height="416" aria-label="Bipolar write current and read head voltage over 48 channel cells"></canvas>
+<div class="tools" id="measures"></div>
+<p>One disposable 512-byte sector at rated speed, independent of playback. Record to apply write changes. The read controls rescan the same magnetic transitions.</p>
+</div></div></details>
+<div id="printing" hidden>
+<div class="tools"><small>Disc label</small><select id="design" aria-label="Label design"><option value="wave">Meridian · Cobalt</option><option value="grid">Forma · Series 02</option><option value="ink">Archive · Silver</option><option value="foil">Bare foil</option></select>
+<button id="upload">Choose image…</button><input id="artFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+<button id="face">View label</button><span id="status" role="status"></span></div>
+<div class="tools" id="adjust" hidden>
+<label>Size <input id="scale" type="range" min="10" max="350"></label><label>Horizontal <input id="dx" type="range" min="-125" max="125"></label>
+<label>Vertical <input id="dy" type="range" min="-125" max="125"></label><label>Turn <input id="angle" type="range" min="-180" max="180"></label>
+<label>Opacity <input id="opacity" type="range" min="0" max="100"></label><button id="clearArt">Remove image</button>
+</div></div>
+<section><div class="stage"><canvas id="view" aria-label="Interactive 3D drive model"></canvas><div id="markers"></div>
+<div class="row float"><div class="tools"><button id="pins">Part labels</button><button id="top">Plan</button><button id="reset">Reset camera</button></div><div class="tools"><button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">＋</button></div></div>
+<small class="note">Drag to orbit &nbsp; · &nbsp; Shift + drag to pan &nbsp; · &nbsp; Scroll to zoom</small></div>
+<aside><div><small id="type"></small><h2 id="title"></h2><p id="desc"></p></div>
+<div><select id="part" aria-label="Inspect a component"></select><p id="info"></p></div>
+<div><div class="row"><small>Live DLL</small><b id="state"></b></div><dl id="readout"></dl><div id="signal"></div></div>
+<div><div class="row"><button id="channel" title="Switch between speed, head travel, current and rolling force">Spindle speed ▾</button><small id="window">Last 12 s</small></div><canvas id="strip"></canvas></div>
+<div class="row"><a id="reference" target="_blank" rel="noopener">Model reference ↗</a><a href="design.md" target="_blank">Build notes ↗</a></div></aside></section>
+<div class="tools" id="transport"><button id="play">Play</button><button aria-pressed="true" class="on" id="listen">Sound on</button><button id="step">+1 ms</button><input id="scrub" aria-label="Review simulation history" type="range" min="0" max="0" value="0"><output id="time">0.000 s</output><button id="live" title="Return to the latest computed state">Live</button><select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value=".25">¼×</option><option value=".1">⅒×</option><option value=".01">¹⁄₁₀₀×</option></select></div>
+<div class="footer"><span id="note"></span> · <span id="hint"></span> Slow rotor displays 1/60 of actual rotation. Slow playback mutes audio. Seeks operate on simulated media.</div></main>
+<script>/*BUNDLE*/</script></html>

@@ -35,6 +35,9 @@
 #endif
 #include <86box/hdd.h>
 #include <86box/cdrom.h>
+#ifdef PHYSICAL_STORAGE
+#    include <86box/storage_physics.h>
+#endif
 #include <86box/cdrom_image.h>
 #include <86box/cdrom_image_writable.h>
 #include <86box/cdrom_image_dvdram.h>
@@ -1943,6 +1946,16 @@ cdrom_seek_time(const cdrom_t *dev)
     uint32_t       diff = dev->seek_diff;
     const double   sd   = (double) (MAX_SEEK - MIN_SEEK);
 
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+    /* ATAPI reads wait for a live lock in the packet callback. Avoid
+     * simulating the entire acceleration twice on the CPU thread. */
+    if (dev->bus_type == CDROM_BUS_ATAPI && storage_physics_optical_busy(dev->id))
+        return 0.0;
+    if (diff >= MIN_SEEK) {
+        const double wait = storage_physics_optical_wait(dev->id);
+        if (wait > 0) return wait;
+    }
+#endif
     if (diff < MIN_SEEK)
         return 0.0;
     if (diff > MAX_SEEK)
@@ -2000,6 +2013,11 @@ cdrom_seek(cdrom_t *dev, const uint32_t pos, const uint8_t vendor_type)
 
     cdrom_stop(dev);
 
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+    if (dev->ops && dev->cd_status != CD_STATUS_EMPTY && dev->cd_status < CD_STATUS_HDDVD_REJECTED)
+        storage_physics_optical(dev->id, dev->cd_status == CD_STATUS_DVD || dev->dvd_ram,
+                                real_pos, dev->cdrom_capacity, 0, real_pos ? cdrom_get_active_speed(dev) : 1);
+#endif
     dev->seek_pos      = real_pos;
 
     dev->cached_sector = -1;
@@ -3290,6 +3308,9 @@ cdrom_readsector_raw(cdrom_t *dev, uint8_t *buffer, const int sector, const int 
         uint32_t lba    = cdrom_msf_to_lba(sector, ismsf,
                                            old_type, vendor_type);
         int      mode2  = 0;
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+        storage_physics_optical(dev->id, dev->cd_status == CD_STATUS_DVD || dev->dvd_ram, lba, dev->cdrom_capacity, 1, cdrom_get_active_speed(dev));
+#endif
 
         *len = 0;
 
@@ -4526,6 +4547,10 @@ cdrom_insert(const uint8_t id)
     dev->cached_sector = -1;
     dev->subc_sector = -1;
 
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+    if (dev->ops && dev->cd_status != CD_STATUS_EMPTY && dev->cd_status < CD_STATUS_HDDVD_REJECTED)
+        storage_physics_optical(id, dev->cd_status == CD_STATUS_DVD || dev->dvd_ram, 0, dev->cdrom_capacity, 0, 1);
+#endif
     if (dev->bus_type && dev->insert)
         dev->insert(dev->priv);
 }
@@ -4646,6 +4671,9 @@ cdrom_eject(const uint8_t id)
     if (cdrom[id].image_path[0] == 0x00)
         return;
 
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+    storage_physics_eject(id);
+#endif
     cdrom_exit(id);
     cdrom_media_changed(id);
 }
@@ -4980,6 +5008,9 @@ cdrom_writesector(cdrom_t *dev, const uint8_t *buffer, int sector, int write_typ
     int     mode                = 0;
     int     form                = 0;
 
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+    storage_physics_optical(dev->id, dev->cd_status == CD_STATUS_DVD || dev->dvd_ram, sector < 0 ? 0u : (uint32_t) sector, dev->cdrom_capacity, 2, cdrom_get_active_write_speed(dev));
+#endif
     cdrom_log(dev->log, "CD-ROM write sector:\n");
 
     if (dev->dvd_ram) {

@@ -41,3 +41,7 @@ add_library(scsi OBJECT
     scsi_spock.c
     scsi_t128.c
 )
+
+if(PHYSICAL_STORAGE)
+    set_property(SOURCE scsi_cdrom.c APPEND PROPERTY COMPILE_DEFINITIONS PHYSICAL_STORAGE)
+endif()

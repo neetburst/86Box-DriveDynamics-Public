@@ -82,6 +82,21 @@ hdd_image_read(uint8_t id, uint32_t sector, uint32_t count, uint8_t *buffer)
     return 0;
 }
 
+/* Async IDE reads use the same fixed sector, with no magnetic processing. */
+int
+hdd_image_read_backend(uint8_t id, uint32_t sector, uint32_t count, uint8_t *buffer)
+{
+    return hdd_image_read(id, sector, count, buffer);
+}
+
+int
+hdd_image_finish_read(uint8_t id, uint32_t sector, uint32_t count, uint8_t *buffer)
+{
+    if (id != 0 || sector != 0 || count != 1 || !buffer)
+        abort();
+    return 0;
+}
+
 int
 hdd_image_write(uint8_t id, uint32_t sector, uint32_t count, uint8_t *buffer)
 {

@@ -32,6 +32,7 @@ CMakeLists.txt text
 
 # Denote all files that are truly binary and should not be modified.
 *.ico binary
+
 *.png binary
 *.jpg binary
 *.dat

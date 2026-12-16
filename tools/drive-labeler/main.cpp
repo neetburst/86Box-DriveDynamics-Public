@@ -1,0 +1,723 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <QtWidgets>
+#include <cmath>
+#include <algorithm>
+#include <deque>
+extern "C" {
+#include "model.h"
+#include "recording.h"
+#include "audition.h"
+}
+static QIcon icon(QString name){return QIcon(":/icons/"+name+".ico");}
+static QString fmt(double v,int places=3){return QString::number(v,'f',places);}
+static const char *names[]={"spinup","steady","point","mode","tone","seek","track0","headbang","selftest","spindown","noise","ignore","trace"};
+static QStringList titles={"Spin-up","Steady speed","Curve point","Mode change","Tone","Seek","Track zero","Head bang","Startup test","Spin-down","Noise","Ignore","Traced point"};
+static int kind(const Label &a){for(int i=0;i<titles.size();i++)if(!strcmp(a.type,names[i]))return i;return -1;}
+static bool point(int t){return t==2||t==12;}
+static bool ramp(int t){return t==0||t==9;}
+static double duration(){return wav.rate?double(wav.frames)/wav.rate:0;}
+static double lohi(double v,double a,double b){return std::max(a,std::min(b,v));}
+static QString sidecar(QString file,QString ext){
+    QFileInfo f(file);return f.dir().filePath(f.completeBaseName()+ext);
+}
+static QColor color(int k){
+    if(k==9)return QColor("#9265dc");
+    if(k==3||k==4)return QColor("#db9b20");
+    if(k>=5&&k<=8)return QColor("#d56348");
+    if(k==10||k==11)return QColor("#8996aa");
+    return k==0?QColor("#2582d7"):QColor("#229675");
+}
+class Scope : public QWidget {
+public:
+    Project p{},fitted{};
+    int idx=-1,ceiling=1600,fft=4096,drag=0;
+    double lo=0,hi=1,start=0,end=0,play=-1,anchor=0,pan=0;
+    QPoint origin;
+    bool draw=false;
+    QImage cache;
+    QPainterPath path;
+    bool curveDirty=true;
+    std::function<void()> changed,selectRange,checkpoint,requestOpen;
+    std::function<void(int)> select;
+    std::function<void(QString)> coordinate;
+    Scope(){
+        setMinimumSize(420,245);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
+        model_init(&p);
+    }
+    void prepare(){model_prepare(&p,&fitted);curveDirty=true;update();}
+    void invalidate(){cache={};curveDirty=true;update();}
+    void view(double a,double b){
+        if(!wav.mono)return;
+        double span=lohi(b-a,std::min(.015,duration()),duration());
+        lo=lohi(a,0,duration()-span);hi=lo+span;invalidate();
+    }
+    void zoom(double t,double factor){view(t-(t-lo)*factor,t+(hi-t)*factor);}
+    QRect wave()const{return QRect(61,10,width()-75,std::max(52,height()/5));}
+    QRect spec()const{int top=wave().bottom()+43;return QRect(61,top,width()-75,height()-top-14);}
+    int x(double t)const{return 61+qRound(lohi((t-lo)/(hi-lo),-5,6)*(spec().width()-1));}
+    int y(double hz)const{return spec().bottom()-qRound(lohi(hz/ceiling,0,4)*(spec().height()-1));}
+    double timeAt(int px)const{return lo+(hi-lo)*lohi((px-61.)/(spec().width()-1),0,1);}
+    double freqAt(int py)const{return ceiling*lohi(double(spec().bottom()-py)/(spec().height()-1),0,1);}
+    double freq(const Label &a)const{return a.aux>0?a.value*p.order/a.aux:a.value;}
+    void build(){
+        curveDirty=true;
+        cache=QImage(size(),QImage::Format_RGB32); cache.fill(palette().color(QPalette::Base));
+        auto w=wave(),s=spec();
+        QImage energy(s.size(),QImage::Format_RGB32);
+        QRgb lut[256];
+        QColor colors[]={"#09122b","#1a3064","#235d93","#1c9ca2","#91d78d","#ffdf6b","#fff9e8"};
+        for(int i=0;i<256;i++){
+            double u=i*5.999/255;int k=int(u);u-=k;
+            auto a=colors[k],b=colors[k+1];
+            lut[i]=qRgb(a.red()*(1-u)+b.red()*u,a.green()*(1-u)+b.green()*u,a.blue()*(1-u)+b.blue()*u);
+        }
+        QPainter b(&cache);b.fillRect(w,QColor("#132544"));
+        b.setPen(QColor("#405471"));b.drawLine(w.left(),w.center().y(),w.right(),w.center().y());
+        float gain=.025f;
+        auto at=[&](int i){return (long long)(timeAt(i)*wav.rate);};
+        for(long long i=at(w.left());i<std::min(wav.frames,at(w.right()));i++)
+            gain=std::max(gain,std::abs(wav.mono[i]));
+        b.setPen(QColor("#7fcfee"));
+        for(int i=0;i<s.width();i++){
+            int px=w.left()+i;
+            long long a=at(px),z=std::min(wav.frames,std::max(a+1,at(px+1)));
+            float low=0,high=0;
+            for(;a<z;a++){low=std::min(low,wav.mono[a]);high=std::max(high,wav.mono[a]);}
+            b.drawLine(px,w.center().y()-qRound(.47*w.height()*high/gain),px,w.center().y()-qRound(.47*w.height()*low/gain));
+            const float *power=recording_spectrum(timeAt(px),fft);
+            double fbin=double(fft)*ceiling/wav.rate/s.height();
+            for(int j=0;j<s.height();j++){
+                int k=std::min(int(j*fbin),fft/2),top=std::min(int((j+1)*fbin),fft/2);
+                float e=power[k]; for(int m=k+1;m<=top;m++)e=std::max(e,power[m]);
+                energy.setPixel(i,s.height()-1-j,lut[int(lohi((10*log10(e+1e-16)+96)*3.35,0,255))]);
+            }
+        }
+        b.drawImage(s.topLeft(),energy);
+        auto fg=palette().color(QPalette::Text);
+        b.setPen(fg); b.drawText(QRect(0,w.top(),53,21),Qt::AlignRight|Qt::AlignVCenter,"Wave");
+        b.drawText(QRect(0,w.center().y()-10,53,21),Qt::AlignRight|Qt::AlignVCenter,"0");
+        b.drawText(QRect(0,s.top()-32,29,21),Qt::AlignRight|Qt::AlignVCenter,"Hz");
+        int nx=std::max(3,s.width()/115);
+        for(int j=0;j<=nx;j++){
+            double t=lo+(hi-lo)*j/nx; int pos=x(t);
+            b.setPen(QColor(220,230,252,34));b.drawLine(pos,s.top(),pos,s.bottom());
+            b.setPen(fg);b.drawText(QRect(std::min(pos-43,width()-88),s.top()-27,86,20),Qt::AlignCenter,fmt(t,hi-lo<.15?4:3)+" s");
+        }
+        for(int i=0;i<=4;i++){
+            int yy=y(ceiling*i/4.);
+            b.setPen(fg);b.drawText(QRect(0,yy-10,53,20),Qt::AlignRight|Qt::AlignVCenter,QString::number(ceiling*i/4));
+            b.setPen(QColor(220,230,252,32));b.drawLine(s.left(),yy,s.right(),yy);
+        }
+    }
+    void paintEvent(QPaintEvent*)override{
+        QPainter b(this); b.fillRect(rect(),palette().base());
+        if(!wav.mono){
+            icon("hard_disk").paint(&b,QRect(width()/2-24,height()/2-72,48,48));
+            b.drawText(rect(),Qt::AlignCenter,"Drop a WAV recording here or double-click to open");
+            return;
+        }
+        if(cache.size()!=size())build();
+        b.drawImage(0,0,cache);
+        auto w=wave(),s=spec();
+        b.save();b.setClipRect(QRect(w.topLeft(),s.bottomRight()));
+        for(int i=0;i<p.count;i++){
+            const Label &a=p.labels[i];int k=kind(a);
+            if(point(k)||a.start>hi||a.end<lo)continue;
+            int pos=x(a.start),span=std::max(3,x(a.end)-pos);
+            b.fillRect(pos,w.bottom()+1+4*(k%3),span,4,color(k));
+            if((k==3||k==4)&&a.value>0&&a.value<=ceiling)
+                b.fillRect(pos,y(a.value),span,2,color(k));
+        }
+        int a=x(start),z=x(end);
+        if(z>a){
+            b.fillRect(a,w.top(),z-a,w.height(),QColor(167,217,247,53));
+            b.fillRect(a,s.top(),z-a,s.height(),QColor(167,217,247,39));
+        }
+        for(int px:{a,z}){
+            b.setPen(QColor("#fac64e")); b.drawLine(px,w.top(),px,w.bottom());b.drawLine(px,s.top(),px,s.bottom());
+        }
+        b.setClipRect(s);
+        b.setRenderHint(QPainter::Antialiasing);
+        if(curveDirty){
+            path=QPainterPath();bool fresh=true;
+            for(int px=s.left();px<=s.right();px++){
+                double v=model_sample(&fitted,timeAt(px));
+                if(v<0){fresh=true;continue;}
+                if(fresh)path.moveTo(px,y(v));else path.lineTo(px,y(v));
+                fresh=false;
+            }
+            curveDirty=false;
+        }
+        b.setPen(QPen(QColor(5,20,45,165),4));b.drawPath(path);
+        b.setPen(QPen(QColor("#ffed9b"),2));b.drawPath(path);
+        for(int i=0;i<p.count;i++){
+            const Label &l=p.labels[i];
+            if(!point(kind(l))||l.start<lo||l.start>hi)continue;
+            int px=x(l.start),py=y(freq(l)),r=i==idx?5:kind(l)==2?4:2;
+            if(l.smooth&&i==idx){
+                double v=model_sample(&fitted,l.start);
+                if(v>=0){b.setPen(QPen(QColor("#eaf3ff"),1,Qt::DotLine));b.drawLine(px,py,px,y(v));}
+            }
+            b.setPen(QPen(QColor("#152641"),1));
+            b.setBrush(i==idx?QColor("#ff952c"):kind(l)==2?QColor("#faffff"):QColor("#80d9ff"));
+            b.drawEllipse(QPoint(px,py),r,r);
+        }
+        b.restore();
+        if(play>=lo&&play<=hi){b.setPen(QPen(Qt::white,2));b.drawLine(x(play),w.top(),x(play),s.bottom());}
+    }
+    void wheelEvent(QWheelEvent *e)override{
+        zoom(timeAt(int(e->position().x())),e->angleDelta().y()>0?.72:1/.72);
+    }
+    int hit(QPoint q){
+        int found=-1,best=100;
+        for(int i=0;i<p.count;i++){
+            const Label &a=p.labels[i];if(!point(kind(a)))continue;
+            QPoint diff=q-QPoint(x(a.start),y(freq(a)));
+            int dist=diff.manhattanLength();
+            if(dist<11&&dist<best){found=i;best=dist;}
+        }
+        return found;
+    }
+    void insert(QPoint q,bool snap){
+        if(p.count>=LABEL_CAPACITY)return;
+        checkpoint();idx=p.count++;
+        start=end=timeAt(q.x());double f=freqAt(q.y());
+        p.labels[idx]=Label{"point",start,start,snap?recording_peak(start,f):f,0,0};
+        changed();select(idx);
+    }
+    void mouseDoubleClickEvent(QMouseEvent *e)override{
+        if(!wav.mono){requestOpen();return;}
+        if(!draw&&spec().contains(e->pos())&&hit(e->pos())<0)
+            insert(e->pos(),!(e->modifiers()&Qt::ShiftModifier));
+    }
+    void mousePressEvent(QMouseEvent *e)override{
+        if(!wav.mono)return;
+        origin=e->pos();anchor=timeAt(origin.x());pan=lo;
+        if(e->button()==Qt::RightButton){drag=2;return;}
+        if(spec().contains(origin)){
+            int id=hit(origin);
+            if(id>=0){select(id);drag=4;return;}
+            if(draw&&p.count<LABEL_CAPACITY){insert(origin,e->modifiers()&Qt::ControlModifier);drag=3;return;}
+        }
+        start=end=anchor;idx=-1;drag=1;selectRange();update();
+    }
+    void mouseMoveEvent(QMouseEvent *e)override{
+        double t=timeAt(e->pos().x()),v=freqAt(e->pos().y());
+        coordinate(fmt(t,5)+" s     "+fmt(v,1)+" Hz     "+fmt(60*v/p.order,1)+" RPM");
+        if(drag==4&&(origin-e->pos()).manhattanLength()>3){checkpoint();drag=3;}
+        if(drag==3&&idx>=0){
+            if(e->modifiers()&Qt::ControlModifier)v=recording_peak(t,v);
+            auto &a=p.labels[idx];a=Label{"point",t,t,v,0,a.smooth};start=end=t;
+            prepare();select(idx);
+        }else if(drag==1){start=std::min(anchor,t);end=std::max(anchor,t);selectRange();update();}
+        else if(drag==2){
+            double begin=pan+(origin.x()-e->pos().x())*(hi-lo)/(spec().width()-1);view(begin,begin+hi-lo);
+        }
+    }
+    void mouseReleaseEvent(QMouseEvent*)override{if(drag==3)changed();drag=0;}
+};
+
+
+static QDoubleSpinBox *number(int decimals=6,double max=1e8){
+    auto *s=new QDoubleSpinBox;
+    s->setLocale(QLocale::c());s->setDecimals(decimals);s->setRange(0,max);s->setKeyboardTracking(false);
+    s->setAccelerated(true);s->setSingleStep(.01);s->setMinimumWidth(85);
+    return s;
+}
+static QComboBox *choices(QStringList opts){
+    auto *b=new QComboBox;b->addItems(opts);return b;
+}
+static QLabel *hint(QString text){
+    auto *l=new QLabel(text);l->setWordWrap(true);
+    l->setForegroundRole(QPalette::PlaceholderText);
+    return l;
+}
+struct Snapshot{ Project data; int current; };
+class Editor : public QMainWindow {
+public:
+    Scope *scope=new Scope;
+    Project &p=scope->p;
+    int &id=scope->idx;
+    double &a=scope->start,&b=scope->end;
+    QTableWidget *list=new QTableWidget;
+    QTabWidget *tabs=new QTabWidget;
+    QComboBox *type=choices(titles),*band=new QComboBox,*fft=new QComboBox;
+    QDoubleSpinBox *from=number(),*until=number(),*value=number(5),*aux=number(6);
+    QLabel *valueLabel=new QLabel,*auxLabel=new QLabel,*length=new QLabel,*fitText=new QLabel;
+    QLabel *coords=new QLabel,*info=new QLabel;
+    QGroupBox *smoothGroup=new QGroupBox("Point smoothing");
+    QSlider *slider=new QSlider(Qt::Horizontal);
+    QSpinBox *amount=new QSpinBox;
+    QCheckBox *ranges=new QCheckBox("Ranges only");
+    QLineEdit *name=new QLineEdit;
+    QLineEdit *props[10];
+    QComboBox *act=choices({"Unspecified","Stepper","Voice coil"}),
+              *belt=choices({"Unspecified","Direct","Belt"}),
+              *housing=choices({"Unspecified","Enclosed","Open"});
+    QSpinBox *poles=new QSpinBox;
+    QAction *undo,*redo,*draw,*loop,*play,*trace,*save,*exportProfile;
+    QPushButton *apply,*remove;
+    QTimer tick;
+    QComboBox *source=choices({"Recording","Synthesized","A/B compare"}),*voice=new QComboBox;
+    QThread *worker=nullptr;
+    Audition preview{};
+    bool synthHalf=false;
+    std::deque<Snapshot> past,future;
+    bool busy=false,dirty=false,sliding=false;
+    QString file,labels;
+    Editor(){
+        setWindowIcon(icon("hard_disk"));setAcceptDrops(true);resize(1260,820);
+        auto *bar=addToolBar("Recording");bar->setIconSize(QSize(20,20));bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        auto *fm=menuBar()->addMenu("&File"),*em=menuBar()->addMenu("&Edit");
+        auto *vm=menuBar()->addMenu("&View"),*tm=menuBar()->addMenu("&Transport");
+        auto *mm=menuBar()->addMenu("&Model"),*help=menuBar()->addMenu("&Help");
+        auto make=[&](QMenu *menu,QString text,QIcon ic,QKeySequence key,auto fn,bool tool=false){
+            auto *ac=menu->addAction(ic,text);if(!key.isEmpty())ac->setShortcut(key);
+            connect(ac,&QAction::triggered,this,fn);
+            if(tool)bar->addAction(ac);
+            return ac;
+        };
+        make(fm,"&Open WAV...",icon("browse"),QKeySequence::Open,[this]{openDialog();},true);
+        make(fm,"Open &labels...",icon("general_sound"),{},[this]{loadDialog();});
+        save=make(fm,"&Save labels",icon("floppy_35"),QKeySequence::Save,[this]{write(false);},true);
+        make(fm,"Save labels &as...",{},QKeySequence::SaveAs,[this]{write(true);});
+        fm->addSeparator();
+        make(fm,"E&xit",{},QKeySequence::Quit,[this]{close();});
+        undo=make(em,"&Undo",style()->standardIcon(QStyle::SP_ArrowBack),QKeySequence::Undo,[this]{history(false);});
+        redo=make(em,"&Redo",style()->standardIcon(QStyle::SP_ArrowForward),QKeySequence::Redo,[this]{history(true);});
+        make(em,"&Delete label",{},QKeySequence::Delete,[this]{erase();});
+        bar->addSeparator();
+        play=make(tm,"&Play",icon("run"),QKeySequence(Qt::Key_Space),[this]{playback();},true);
+        loop=make(tm,"&Loop",style()->standardIcon(QStyle::SP_BrowserReload),QKeySequence("Ctrl+L"),[]{},true);
+        loop->setCheckable(true);
+        bar->addSeparator();
+        make(vm,"Zoom &in",{},QKeySequence::ZoomIn,[this]{scope->zoom((scope->lo+scope->hi)*.5,.65);});
+        make(vm,"Zoom &out",{},QKeySequence::ZoomOut,[this]{scope->zoom((scope->lo+scope->hi)*.5,1.55);});
+        make(vm,"&Fit",style()->standardIcon(QStyle::SP_TitleBarMaxButton),QKeySequence("Ctrl+0"),[this]{scope->view(0,duration());},true);
+        make(vm,"Zoom &selection",{},QKeySequence("Ctrl+J"),[this]{if(b>a)scope->view(a,b);},true);
+        bar->addSeparator();
+        draw=make(em,"&Draw curve",icon("record"),QKeySequence("Ctrl+D"),[this](bool on){drawing(on);},true);
+        draw->setCheckable(true);
+        make(em,"Leave drawing mode",{},QKeySequence("Esc"),[this]{drawing(false);stop();});
+        trace=make(mm,"&Trace ramp",icon("performance"),QKeySequence("Ctrl+T"),[this]{runTrace();},true);
+        exportProfile=make(mm,"&Export profile...",icon("export"),QKeySequence("Ctrl+E"),[this]{exportFile();},true);
+        mm->addSeparator();
+        make(mm,"&Drive properties",icon("settings"),{},[this]{tabs->setCurrentIndex(1);});
+        make(help,"&Editing controls",{},QKeySequence::HelpContents,[this]{
+            QMessageBox::information(this,"Editing controls",
+            "Drag across the waveform to select time. Use the wheel to zoom and right-drag to pan.\n\n"
+            "Draw curve adds points. Drag a marker to edit it. Hold Ctrl to snap to a local peak. Double-click to snap outside drawing mode.\n\n"
+            "Set RPM and frequency order on the Drive tab. Select a spin-up or spin-down row before Trace ramp. Adjust smoothing on one point or on the traced points of a ramp.\n\n"
+            "Space plays a selection. Ctrl+S saves your editable project. Ctrl+E exports the fitted profile.");});
+        make(help,"About Drive Labeler",icon("hard_disk"),{},[this]{QMessageBox::about(this,"Drive Labeler","Standalone Qt recording editor for the 86Box physical storage model.\n\nGPL-2.0-or-later");});
+        auto *split=new QSplitter;setCentralWidget(split);
+        auto *left=new QSplitter(Qt::Vertical);split->addWidget(left);
+        auto *top=new QWidget;auto *v=new QVBoxLayout(top);v->setContentsMargins(6,5,4,0);
+        auto *opts=new QHBoxLayout;
+        opts->addWidget(new QLabel("Frequency range"));
+        for(int i:{400,800,1600,3200,6400,12000,24000})band->addItem(QString::number(i)+" Hz",i);
+        band->setCurrentIndex(2);opts->addWidget(band);opts->addSpacing(10);
+        opts->addWidget(new QLabel("FFT size"));
+        for(int i:{1024,2048,4096,8192})fft->addItem(QString::number(i),i);
+        fft->setCurrentIndex(2);opts->addWidget(fft);opts->addSpacing(10);
+        auto dll=QCoreApplication::applicationDirPath()+"/drivedynamics.dll";
+        if(audition_load(dll.toStdWString().c_str())){
+            for(int i=0;const char *name=audition_profile(i);i++)voice->addItem(name);
+            int n=voice->findText("st3120a",Qt::MatchContains);
+            if(n>=0)voice->setCurrentIndex(n);
+        }
+        source->setEnabled(voice->count()>0);voice->setEnabled(false);
+        source->setToolTip(voice->count()?"A/B plays the selected recording followed by the same interval synthesized with your edits.":"Install a matching drivedynamics.dll beside Drive Labeler for preview.");
+        voice->setToolTip("Base HDD for detailed synthesis. Spin ramps need at least two curve points. Seeks need cylinder numbers. Other annotations do not trigger sounds.");
+        opts->addWidget(new QLabel("Play"));opts->addWidget(source);opts->addWidget(voice);opts->addStretch();
+        connect(source,&QComboBox::currentIndexChanged,this,[this](int i){stop();voice->setEnabled(i!=0);});
+        connect(voice,&QComboBox::currentIndexChanged,this,[this]{stop();});
+        opts->addWidget(length);v->addLayout(opts);
+        auto *frame=new QFrame;frame->setFrameStyle(int(QFrame::StyledPanel)|int(QFrame::Sunken));
+        auto *wrap=new QVBoxLayout(frame);wrap->setContentsMargins(0,0,0,0);wrap->addWidget(scope);
+        v->addWidget(frame,1);left->addWidget(top);
+        auto *bottom=new QWidget;v=new QVBoxLayout(bottom);v->setContentsMargins(6,0,4,4);
+        auto *row=new QHBoxLayout;row->addWidget(new QLabel("Labels"));row->addStretch();row->addWidget(ranges);
+        v->addLayout(row);v->addWidget(list);
+        list->setColumnCount(7);
+        list->setHorizontalHeaderLabels({"Event","Start (s)","End (s)","Length (ms)","Hz / From","Order / To","Smooth"});
+        list->setSelectionBehavior(QAbstractItemView::SelectRows);list->setSelectionMode(QAbstractItemView::SingleSelection);
+        list->setEditTriggers(QAbstractItemView::NoEditTriggers);list->setAlternatingRowColors(true);
+        list->verticalHeader()->setDefaultSectionSize(24);list->verticalHeader()->setVisible(false);
+        list->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);list->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
+        left->addWidget(bottom);
+        left->setSizes({465,227});left->setChildrenCollapsible(false);
+        split->addWidget(tabs);split->setChildrenCollapsible(false);
+        split->setStretchFactor(0,1);split->setSizes({896,352});
+        auto *ed=new QWidget;v=new QVBoxLayout(ed);
+        auto *box=new QGroupBox("Label properties");auto *form=new QFormLayout(box);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->addRow("Type",type);form->addRow("Start (s)",from);form->addRow("End (s)",until);
+        form->addRow(valueLabel,value);form->addRow(auxLabel,aux);
+        v->addWidget(box);
+        row=new QHBoxLayout;auto *add=new QPushButton(icon("new"),"Add");
+        apply=new QPushButton("Update");remove=new QPushButton("Delete");
+        row->addWidget(add);row->addWidget(apply);row->addWidget(remove);v->addLayout(row);
+        auto *gain=new QVBoxLayout(smoothGroup);row=new QHBoxLayout;
+        amount->setRange(0,100);amount->setSuffix("%");slider->setRange(0,100);
+        slider->setTickPosition(QSlider::TicksBelow);slider->setTickInterval(25);
+        row->addWidget(slider);row->addWidget(amount);gain->addLayout(row);
+        fitText->setWordWrap(true);gain->addWidget(fitText);
+        gain->addWidget(hint("0% holds the measured point. The first and last points stay fixed."));
+        v->addWidget(smoothGroup);
+        auto *tools=new QGroupBox("Curve tools");auto *l=new QVBoxLayout(tools);
+        l->addWidget(new QLabel("Select a point to adjust smoothing."));
+        l->addWidget(hint("To trace, select a spin-up or spin-down label. Manual points stay in place."));
+        auto *tr=new QToolButton;tr->setDefaultAction(trace);tr->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);l->addWidget(tr);
+        v->addWidget(tools);v->addStretch();
+        tabs->addTab(ed,icon("sound"),"Label");
+        auto *drive=new QWidget;v=new QVBoxLayout(drive);
+        box=new QGroupBox("Identification");form=new QFormLayout(box);
+        form->addRow("Model",name);name->setMaxLength(95);
+        QStringList propNames={"Rated RPM","Frequency order","Diameter (mm)","Platters","Heads","Cylinders","Inner radius (mm)","Outer radius (mm)","Media mass (g)","Form factor (in)"};
+        for(int j=0;j<10;j++){
+            if(j==2){v->addWidget(box);box=new QGroupBox("Physical geometry");form=new QFormLayout(box);}
+            props[j]=new QLineEdit;form->addRow(propNames[j],props[j]);
+        }
+        v->addWidget(box);v->addWidget(hint("Leave unknown dimensions at zero. Order is the tracked frequency divided by shaft frequency."));
+        auto *set=new QPushButton("Apply drive properties");v->addWidget(set);v->addStretch();
+        tabs->addTab(drive,icon("hard_disk"),"Drive");
+        auto *hardware=new QWidget;v=new QVBoxLayout(hardware);
+        box=new QGroupBox("Mechanical design");form=new QFormLayout(box);
+        form->addRow("Actuator",act);form->addRow("Spindle drive",belt);form->addRow("Motor housing",housing);
+        poles->setMaximum(2048);poles->setSpecialValueText("Unknown");form->addRow("Pole pairs",poles);
+        v->addWidget(box);auto *set2=new QPushButton("Apply design");v->addWidget(set2);v->addStretch();
+        tabs->addTab(hardware,icon("machine"),"Design");
+        statusBar()->addPermanentWidget(coords);statusBar()->addPermanentWidget(info);
+        connect(band,&QComboBox::currentIndexChanged,this,[this]{display();});
+        connect(fft,&QComboBox::currentIndexChanged,this,[this]{display();});
+        connect(set,&QPushButton::clicked,this,[this]{driveApply();});
+        connect(set2,&QPushButton::clicked,this,[this]{driveApply();});
+        connect(type,&QComboBox::currentIndexChanged,this,[this]{fieldType();});
+        connect(add,&QPushButton::clicked,this,[this]{commit(false);});
+        connect(apply,&QPushButton::clicked,this,[this]{commit(true);});
+        connect(remove,&QPushButton::clicked,this,[this]{erase();});
+        connect(ranges,&QCheckBox::toggled,this,[this]{refresh();});
+        connect(list,&QTableWidget::currentCellChanged,this,[this](int r,int,int,int){
+            if(!busy&&r>=0&&list->item(r,0))select(list->item(r,0)->data(Qt::UserRole).toInt());
+        });
+        connect(list,&QTableWidget::cellClicked,this,[this](int r,int){if(!busy&&list->item(r,0))select(list->item(r,0)->data(Qt::UserRole).toInt());});
+        connect(list,&QTableWidget::cellDoubleClicked,this,[this]{stop();playback();});
+        connect(slider,&QSlider::sliderPressed,this,[this]{sliding=false;});
+        connect(slider,&QSlider::sliderReleased,this,[this]{sliding=false;});
+        connect(slider,&QSlider::valueChanged,this,[this](int n){smooth(n);});
+        connect(amount,&QSpinBox::valueChanged,this,[this](int n){smooth(n);});
+        amount->setKeyboardTracking(false);
+        connect(&tick,&QTimer::timeout,this,[this]{
+            bool ab=source->currentIndex()==2;
+            scope->play=recording_position(!ab&&loop->isChecked());
+            if(scope->play<0){
+                if(ab&&(!synthHalf||loop->isChecked()))startAudio(!synthHalf);
+                else stop();
+            }
+            else if(scope->play>scope->hi||scope->play<scope->lo)scope->view(scope->play,scope->play+scope->hi-scope->lo);
+            scope->update();
+        });
+        scope->select=[this](int i){select(i);};
+        scope->changed=[this]{refresh();};
+        scope->checkpoint=[this]{push();};
+        scope->coordinate=[this](QString s){coords->setText(s);};
+        scope->requestOpen=[this]{openDialog();};
+        scope->selectRange=[this]{
+            list->clearSelection();tabs->setCurrentIndex(0);
+            if(point(type->currentIndex()))type->setCurrentIndex(0);
+            setTimes();smoothing();state();
+        };
+        driveFields();refresh();fieldType();statusBar()->showMessage("Open a recording to begin.");
+    }
+
+    void display(){
+        scope->fft=fft->currentData().toInt();scope->ceiling=band->currentData().toInt();
+        if(wav.rate)scope->ceiling=std::min(scope->ceiling,wav.rate/2);
+        scope->invalidate();
+    }
+    void say(QString s){statusBar()->showMessage(s,7000);}
+    void error(QString s){QMessageBox::warning(this,"Drive Labeler",s);}
+    void state(){
+        undo->setEnabled(!past.empty());redo->setEnabled(!future.empty());
+        remove->setEnabled(id>=0);apply->setEnabled(id>=0);
+        trace->setEnabled(id>=0&&ramp(kind(p.labels[id])));
+        save->setEnabled(wav.mono);exportProfile->setEnabled(p.count>0);
+        play->setEnabled(wav.mono);draw->setEnabled(wav.mono);
+        setWindowTitle((file.isEmpty()?QString():QFileInfo(file).fileName()+(dirty?" *":"")+" — ")+"Drive Labeler");
+        info->setText(wav.mono?QString("%1 Hz    %2 s    %3 RPM    %4 labels").arg(wav.rate).arg(fmt(duration())).arg(p.rpm).arg(p.count):"");
+    }
+    void push(){
+        if(worker)stop();
+        if(past.size()>=32)past.pop_front();
+        past.push_back({p,id});future.clear();dirty=true;state();
+    }
+    void history(bool next){
+        if(worker)stop();
+        auto &src=next?future:past,&dest=next?past:future;
+        if(src.empty())return;
+        dest.push_back({p,id});p=src.back().data;id=src.back().current;src.pop_back();
+        dirty=true;driveFields();refresh();
+    }
+    void setTimes(){
+        from->setValue(a);until->setValue(b);
+        length->setText(fmt(a,4)+" – "+fmt(b,4)+" s    ("+fmt(1000*(b-a),2)+" ms)");
+    }
+    void fieldType(){
+        int k=type->currentIndex();bool seek=k==5;
+        until->setEnabled(!point(k));
+        value->setMinimum(seek?-1:0);aux->setMinimum(seek?-1:0);
+        value->setEnabled(point(k)||k==3||k==4||seek);aux->setEnabled(value->isEnabled());
+        valueLabel->setText(seek?"From cylinder":"Frequency (Hz)");
+        auxLabel->setText(seek?"To cylinder":"Order (0 = drive)");
+        value->setValue(seek?-1:0);aux->setValue(seek?-1:0);
+    }
+    void select(int i){
+        if(i<0||i>=p.count)return;
+        id=i;const Label &l=p.labels[i];a=l.start;b=l.end;
+        if(b<scope->lo||a>scope->hi){double w=scope->hi-scope->lo;scope->view(a-.15*w,a+.85*w);}
+        type->setCurrentIndex(kind(l));setTimes();value->setValue(l.value);aux->setValue(l.aux);
+        QSignalBlocker block(list);list->clearSelection();
+        for(int r=0;r<list->rowCount();r++)if(list->item(r,0)->data(Qt::UserRole).toInt()==id){
+            list->setCurrentCell(r,0);list->selectRow(r);break;
+        }
+        tabs->setCurrentIndex(0);state();smoothing();scope->update();
+    }
+    void refresh(){
+        busy=true;scope->prepare();
+        QVector<int> order;
+        for(int i=0;i<p.count;i++)if(!ranges->isChecked()||!point(kind(p.labels[i])))order<<i;
+        std::stable_sort(order.begin(),order.end(),[this](int i,int j){return p.labels[i].start<p.labels[j].start;});
+        list->setUpdatesEnabled(false);list->clearContents();list->setRowCount(order.size());
+        for(int row=0;row<order.size();row++){
+            int i=order[row];const auto &l=p.labels[i];int k=kind(l);
+            bool nums=point(k)||k==3||k==4||k==5;
+            QStringList s={titles.value(k),fmt(l.start,5),point(k)?"":fmt(l.end,5),point(k)?"":fmt((l.end-l.start)*1000,2),
+                           nums?QString::number(l.value,'g',7):"",nums?QString::number(l.aux,'g',6):"",
+                           point(k)?QString::number(l.smooth)+"%":""};
+            for(int col=0;col<7;col++){
+                auto *it=new QTableWidgetItem(s[col]);list->setItem(row,col,it);
+                if(col)it->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
+                else {it->setData(Qt::UserRole,i);QPixmap tag(9,12);tag.fill(color(k));it->setIcon(QIcon(tag));}
+            }
+        }
+        list->setUpdatesEnabled(true);busy=false;
+        if(id>=0)select(id);
+        else {setTimes();smoothing();state();}
+    }
+    bool target(int i){
+        if(id<0)return false;
+        const Label &center=p.labels[id],&l=p.labels[i];
+        if(point(kind(center)))return id==i;
+        return ramp(kind(center))&&kind(l)==12&&l.start>=center.start&&l.start<=center.end;
+    }
+    void smoothing(){
+        QSignalBlocker block1(slider),block2(amount);
+        int n=0,v=-1;bool mixed=false;
+        for(int i=0;i<p.count;i++)if(target(i)){int pct=int(p.labels[i].smooth);if(n&&pct!=v)mixed=true;v=pct;++n;}
+        slider->setEnabled(n);amount->setEnabled(n);
+        amount->setMinimum(mixed?-1:0);amount->setSpecialValueText(mixed?"Mixed":"");
+        slider->setValue(std::max(0,v));amount->setValue(mixed?-1:v);
+        bool single=id>=0&&point(kind(p.labels[id]));
+        smoothGroup->setTitle(single?"Point smoothing":"Trace smoothing");
+        if(!n)fitText->setText("Choose a point or a ramp with traced points.");
+        else if(single){
+            const Label &l=p.labels[id];double f=model_sample(&scope->fitted,l.start);
+            fitText->setText(f<0?"Outside the fitted curve":QString("Raw %1 Hz    Fitted %2 Hz\n%3 RPM").arg(fmt(scope->freq(l),2),fmt(f,2),fmt(f*60/p.order,1)));
+        }else fitText->setText(QString("%1 traced points. Manual anchors stay fixed.").arg(n));
+    }
+    void smooth(int n){
+        if(n<0||id<0)return;
+        bool edit=false;
+        for(int i=0;i<p.count;i++)if(target(i)&&p.labels[i].smooth!=n){
+            if(!edit&&!sliding)push();
+            edit=true;p.labels[i].smooth=n;
+        }
+        if(!edit)return;
+        sliding=slider->isSliderDown();scope->prepare();
+        for(int i=0;i<list->rowCount();i++)if(target(list->item(i,0)->data(Qt::UserRole).toInt()))
+            list->item(i,6)->setText(QString::number(n)+"%");
+        smoothing();say("Smoothing applied. Ctrl+Z restores the previous curve.");
+    }
+    void erase(){
+        if(id<0)return;
+        push();for(int i=id;i<p.count-1;i++)p.labels[i]=p.labels[i+1];
+        p.count--;id=-1;refresh();
+    }
+    void commit(bool update){
+        if(!wav.mono||(!update&&p.count>=LABEL_CAPACITY)||(update&&id<0))return;
+        int k=type->currentIndex();
+        Label l={};strcpy(l.type,names[k==12?2:k]);
+        l.start=from->value();l.end=point(k)?l.start:until->value();
+        if(l.end<l.start||l.end>duration()+1e-6||((ramp(k)||k==1||k==10||k==11)&&l.end==l.start))
+            return error("Check the start and end of the label.");
+        if(value->isEnabled()){l.value=value->value();l.aux=aux->value();}
+        if(k==5&&(floor(l.value)!=l.value||floor(l.aux)!=l.aux))
+            return error("Enter whole cylinder numbers or -1 for unknown.");
+        if(k!=5&&l.value>wav.rate*.5)return error("The frequency exceeds the Nyquist limit.");
+        if(point(k)&&update&&point(kind(p.labels[id])))l.smooth=p.labels[id].smooth;
+        push();if(!update)id=p.count++;p.labels[id]=l;refresh();
+    }
+    void driveFields(){
+        name->setText(QString::fromUtf8(p.name));
+        double vals[]={p.rpm,p.order,p.diameter_mm,p.platters,p.heads,p.cylinders,p.inner_mm,p.outer_mm,p.mass_g,p.form_factor};
+        for(int i=0;i<10;i++)props[i]->setText(QString::number(vals[i],'g',17));
+        act->setCurrentIndex(p.actuator);belt->setCurrentIndex(p.transmission);
+        housing->setCurrentIndex(p.exposure);poles->setValue(p.pole_pairs);
+    }
+    bool driveApply(){
+        if(!wav.mono)return true;
+        Project q=p;
+        double *fields[]={&q.rpm,&q.order,&q.diameter_mm,&q.platters,&q.heads,&q.cylinders,&q.inner_mm,&q.outer_mm,&q.mass_g,&q.form_factor};
+        for(int i=0;i<10;i++){
+            bool ok=false;double v=props[i]->text().toDouble(&ok);
+            if(!ok||!(v>=0&&v<=(i<2?100000:i==9?999:1e8))||(i<2&&!v)||(i>=3&&i<=5&&v!=floor(v))){
+                error("Check the drive dimensions, integer counts, RPM and order.");return false;
+            }
+            *fields[i]=v;
+        }
+        QByteArray utf=name->text().toUtf8();
+        if(utf.isEmpty()||utf.size()>=int(sizeof(q.name))||(q.outer_mm&&q.inner_mm>=q.outer_mm)||
+           (q.diameter_mm&&q.outer_mm*2>q.diameter_mm)){error("Check the model name, inner radius and outer radius.");return false;}
+        strcpy(q.name,utf.constData());q.actuator=act->currentIndex();q.transmission=belt->currentIndex();
+        q.pole_pairs=poles->value();q.exposure=housing->currentIndex();
+        if(memcmp(&q,&p,sizeof(p))){push();p=q;scope->prepare();smoothing();state();say("Drive properties updated.");}
+        return true;
+    }
+    void drawing(bool on){
+        draw->setChecked(on);scope->draw=on;
+        scope->setCursor(on?Qt::CrossCursor:Qt::ArrowCursor);
+        say(on?"Click to add points. Drag to edit. Hold Ctrl to snap. Esc exits.":"Drag to select a range.");
+    }
+    ~Editor(){stop();free(preview.pcm);}
+    void startAudio(bool synth){
+        synthHalf=synth;
+        bool ab=source->currentIndex()==2;
+        bool ok=synth?recording_play_mono(preview.pcm,AUDITION_RATE,preview.count,preview.begin):
+                       recording_play(ab?preview.begin:a,ab?preview.end:(b>a?b:duration()));
+        if(!ok){stop();say("Choose a playable interval and check the audio device.");return;}
+        QString msg=synth?"Synthesized — "+voice->currentText():"Recording";
+        if(synth&&preview.skipped)msg+=QString(" — %1 seeks without cylinder data skipped").arg(preview.skipped);
+        statusBar()->showMessage(msg);
+        play->setIcon(icon("stop"));play->setText("Stop");tick.start(24);
+    }
+    void playback(){
+        if(tick.isActive()||worker){stop();return;}
+        if(!wav.mono)return;
+        if(!source->currentIndex())return startAudio(false);
+        if(!driveApply())return;
+        double end=b>a?b:duration();
+        QByteArray base=voice->currentText().toUtf8();
+        if(preview.pcm&&preview.begin==a&&preview.end==end&&base==preview.base&&
+           !memcmp(&p,&preview.project,sizeof(p)))return startAudio(source->currentIndex()==1);
+        free(preview.pcm);preview.pcm=nullptr;
+        preview.project=p;preview.begin=a;preview.end=end;
+        qstrncpy(preview.base,base.constData(),sizeof(preview.base));
+        play->setIcon(icon("stop"));play->setText("Cancel");
+        statusBar()->showMessage("Rendering "+voice->currentText()+"…");
+        worker=QThread::create([this]{
+            audition_render(&preview,[]()->int{return QThread::currentThread()->isInterruptionRequested();});
+        });
+        connect(worker,&QThread::finished,this,[this,thread=worker]{
+            if(worker!=thread)return;
+            worker=nullptr;thread->deleteLater();
+            if(!preview.pcm){stop();say(preview.error);return;}
+            // Match the selection's RMS once, preserving the dynamics within the take.
+            double ref=0,sig=0,peak=0;
+            auto first=llround(preview.begin*wav.rate),last=llround(preview.end*wav.rate);
+            for(auto i=first;i<last&&i<wav.frames;i++)ref+=wav.mono[i]*wav.mono[i];
+            for(int i=0;i<preview.count;i++){
+                double s=preview.pcm[i];sig+=s*s;peak=std::max(peak,fabs(s));
+            }
+            if(peak>0){
+                double gain=ref>0?sqrt(ref*preview.count/((last-first)*sig)):1;
+                gain=std::min(gain,.96/peak);
+                for(int i=0;i<preview.count;i++)preview.pcm[i]*=gain;
+            }
+            startAudio(source->currentIndex()==1);
+        });
+        worker->start();
+    }
+    void stop(){
+        if(worker){
+            worker->requestInterruption();worker->wait();worker->deleteLater();worker=nullptr;
+            free(preview.pcm);preview.pcm=nullptr;
+        }
+        statusBar()->clearMessage();
+        tick.stop();recording_stop();scope->play=-1;scope->update();play->setIcon(icon("run"));play->setText("&Play");
+    }
+    void runTrace(){
+        if(id<0||!ramp(kind(p.labels[id]))||!driveApply())return;
+        Label selected=p.labels[id];Project q=p;char msg[300];
+        if(!model_trace_range(&q,id,wav.mono,wav.rate,wav.frames,msg,sizeof(msg)))return error(msg);
+        push();p=q;id=-1;
+        for(int i=0;i<p.count;i++)if(kind(p.labels[i])==kind(selected)&&p.labels[i].start==selected.start){id=i;break;}
+        refresh();say(msg);
+    }
+    void exportFile(){
+        if(!wav.mono||!driveApply())return;
+        QString path=QFileDialog::getSaveFileName(this,"Export fitted profile",sidecar(file,".profile"),"Drive profiles (*.profile)");
+        if(path.isEmpty())return;
+        if(!path.endsWith(".profile",Qt::CaseInsensitive))path+=".profile";
+        char msg[300];if(!model_export(path.toUtf8(),&p,wav.mono,wav.rate,wav.frames,msg,sizeof(msg)))return error(msg);
+        say(msg);
+    }
+    bool write(bool ask){
+        if(!wav.mono||!driveApply())return false;
+        QString path=labels;
+        if(ask||path.isEmpty())path=QFileDialog::getSaveFileName(this,"Save editable labels",labels,"Drive labels (*.labels)");
+        if(path.isEmpty())return false;
+        if(!path.endsWith(".labels",Qt::CaseInsensitive))path+=".labels";
+        if(!model_save(path.toUtf8(),&p)){error("Could not save this project.");return false;}
+        labels=path;dirty=false;state();say("Saved "+path);return true;
+    }
+    bool canLeave(){
+        if(!driveApply())return false;
+        if(!dirty)return true;
+        auto choice=QMessageBox::question(this,"Drive Labeler","Save changes to the current project?",
+                          QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel);
+        return choice==QMessageBox::Discard||(choice==QMessageBox::Save&&write(false));
+    }
+    bool read(const QString &path){
+        Project q;
+        if(!model_load(path.toUtf8(),&q)||q.order<=0||q.rpm<=0)return false;
+        for(int i=0;i<q.count;i++)if(kind(q.labels[i])<0||q.labels[i].end>duration()+1e-6)return false;
+        p=q;labels=path;return true;
+    }
+    void reset(){
+        stop();free(preview.pcm);preview.pcm=nullptr;
+        past.clear();future.clear();id=-1;a=b=0;dirty=false;drawing(false);scope->view(0,duration());
+        type->setCurrentIndex(0);driveFields();tabs->setCurrentIndex(0);display();refresh();
+    }
+    void loadDialog(){
+        if(!wav.mono){say("Open the corresponding WAV first.");return;}
+        QString path=QFileDialog::getOpenFileName(this,"Open labels",labels,"Drive labels (*.labels)");
+        if(path.isEmpty()||!canLeave())return;
+        if(!read(path))return error("Labels are invalid or exceed the recording duration.");
+        reset();say("Opened "+path);
+    }
+    void openDialog(){QString path=QFileDialog::getOpenFileName(this,"Open recording",file,"Wave recordings (*.wav)");if(!path.isEmpty())open(path);}
+    void open(QString path){
+        if(!canLeave())return;stop();
+        if(!recording_open(path.toStdWString().c_str()))return error("Choose a PCM or floating-point WAV recording.");
+        file=QFileInfo(path).absoluteFilePath();labels=sidecar(file,".labels");model_init(&p);
+        bool invalid=QFile::exists(labels)&&!read(labels);
+        if(invalid)labels.clear();
+        reset();say(invalid?"The adjacent label file could not be loaded. Save to a different file.":"Drag to select a range, or select a curve point to adjust smoothing.");
+    }
+    void closeEvent(QCloseEvent *e)override{if(!canLeave())e->ignore();else stop();}
+    void dragEnterEvent(QDragEnterEvent *e)override{if(e->mimeData()->hasUrls())e->acceptProposedAction();}
+    void dropEvent(QDropEvent *e)override{auto urls=e->mimeData()->urls();if(!urls.empty())open(urls.first().toLocalFile());}
+};
+
+int main(int argc,char **argv){
+    QApplication app(argc,argv);app.setApplicationName("Drive Labeler");
+    auto ui=std::make_unique<Editor>();
+    if(argc>1)ui->open(app.arguments()[1]);
+    if(app.arguments().mid(2).contains("--compare")&&ui->voice->count())
+        ui->source->setCurrentIndex(2);
+#ifdef LABELER_QA
+#include "qt_smoke.inc"
+#endif
+    ui->show();int result=app.exec();recording_close();return result;
+}

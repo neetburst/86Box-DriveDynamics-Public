@@ -27,6 +27,9 @@
 #include <86box/86box.h>
 #include <86box/timer.h>
 #include <86box/cdrom.h>
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+#    include <86box/storage_physics.h>
+#endif
 #include <86box/device.h>
 #include <86box/log.h>
 #include <86box/machine.h>
@@ -2324,6 +2327,31 @@ scsi_cdrom_read(scsi_common_t *sc)
     } else
         scsi_cdrom_media_access_complete(dev, ret);
 }
+
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+/* Ignore other ATAPI devices, cached data and non-media commands. */
+int
+storage_physics_atapi_pending(ide_t *ide)
+{
+    if (ide->read != scsi_cdrom_read || !ide->sc)
+        return 0;
+    scsi_cdrom_t *dev = (scsi_cdrom_t *)ide->sc;
+    if (dev->was_cached || (dev->packet_status != PHASE_DATA_IN &&
+                            dev->packet_status != PHASE_DATA_IN_DMA)) return 0;
+    switch (dev->current_cdb[0]) {
+        case GPCMD_READ_6:
+        case GPCMD_READ_10:
+        case GPCMD_READ_12:
+        case GPCMD_READ_CD:
+        case GPCMD_READ_CD_MSF:
+        case GPCMD_READ_CD_OLD:
+        case GPCMD_READ_CD_MSF_OLD:
+            return storage_physics_optical_busy(dev->drv->id);
+        default:
+            return 0;
+    }
+}
+#endif
 
 static void
 scsi_cdrom_write(scsi_common_t *sc)
@@ -5549,12 +5577,16 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
             switch (cdb[4] & 3) {
                 case 0: /* Stop the disc. */
                     scsi_cdrom_stop(sc);
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+                    storage_physics_eject(dev->drv->id);
+#endif
                     break;
                 case 1: /* Start the disc and read the TOC. */
-                    /*
-                       This makes no sense under emulation as this would do
-                       absolutely nothing, so just break.
-                     */
+#if defined(PHYSICAL_STORAGE) && !defined(TEST)
+                    if (dev->drv->ops && dev->drv->cd_status != CD_STATUS_EMPTY && dev->drv->cd_status < CD_STATUS_HDDVD_REJECTED)
+                        storage_physics_optical(dev->drv->id, dev->drv->cd_status == CD_STATUS_DVD ||
+                                                dev->drv->dvd_ram, 0, dev->drv->cdrom_capacity, 0, 1);
+#endif
                     dev->toc_cached = 0;
                     scsi_cdrom_cache_toc(dev);
                     break;

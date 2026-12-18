@@ -40,6 +40,105 @@ static FILE *open_file(const char *file,int write)
     return fopen(file,write?"wb":"rb");
 #endif
 }
+static const char *const kind_ids[DL_KIND_COUNT]={
+    "hdd","st506","floppy35","floppy525","cd","dvd","zip","jaz","mo","removable","tape","other"
+};
+static const char *const kind_titles[DL_KIND_COUNT]={
+    "Hard disk (IDE / SCSI)","Hard disk (ST-506 / MFM)","3.5\" Floppy","5.25\" Floppy",
+    "CD-ROM / CD-RW","DVD-ROM / DVD-RW","Iomega Zip","Iomega Jaz",
+    "Magneto-Optical (MO)","Removable disk (SyQuest / LS-120 / PD)","Tape / QIC / Cassette","Other mechanism"
+};
+static const char *const kind_voices[DL_KIND_COUNT]={
+    "seagate-st3120a","seagate-st225","epson-sd800","epson-sd700",
+    "generic-cd","generic-dvd","generic-zip","generic-zip",
+    "generic-mo","generic-hdd","generic-floppy-525","generic-hdd"
+};
+static const char *const speed_ids[SPEED_MODE_COUNT]={
+    "unspecified","cav","clv","zclv","pcav","linear"
+};
+const char *model_kind_id(int kind)
+{
+    return kind>=0 && kind<DL_KIND_COUNT ? kind_ids[kind] : kind_ids[DL_HDD];
+}
+const char *model_kind_title(int kind)
+{
+    return kind>=0 && kind<DL_KIND_COUNT ? kind_titles[kind] : kind_titles[DL_HDD];
+}
+const char *model_kind_default_voice(int kind)
+{
+    return kind>=0 && kind<DL_KIND_COUNT ? kind_voices[kind] : kind_voices[DL_HDD];
+}
+int model_kind_from_id(const char *id)
+{
+    if(!id) return -1;
+    for(int i=0;i<DL_KIND_COUNT;i++) if(!strcmp(id,kind_ids[i])) return i;
+    return -1;
+}
+const char *model_speed_id(int mode)
+{
+    return mode>=0 && mode<SPEED_MODE_COUNT ? speed_ids[mode] : speed_ids[SPEED_UNSPECIFIED];
+}
+int model_speed_from_id(const char *id)
+{
+    if(!id) return -1;
+    for(int i=0;i<SPEED_MODE_COUNT;i++) if(!strcmp(id,speed_ids[i])) return i;
+    return -1;
+}
+void model_apply_kind(Project *p,int kind)
+{
+    if(!p || kind<0 || kind>=DL_KIND_COUNT) return;
+    p->kind=kind;
+    switch(kind) {
+        case DL_HDD:
+            p->speed_mode=SPEED_CAV; p->rpm=3600; p->order=12; p->diameter_mm=95; p->platters=2; p->heads=4; p->cylinders=1024;
+            p->inner_mm=19; p->outer_mm=46; p->mass_g=0; p->form_factor=3.5;
+            p->actuator=2; p->transmission=1; p->pole_pairs=4; p->exposure=1; break;
+        case DL_ST506:
+            p->speed_mode=SPEED_CAV; p->rpm=3600; p->order=20; p->diameter_mm=130; p->platters=2; p->heads=4; p->cylinders=615;
+            p->inner_mm=39; p->outer_mm=58; p->mass_g=0; p->form_factor=5.25;
+            p->actuator=1; p->transmission=1; p->pole_pairs=4; p->exposure=1; break;
+        case DL_FLOPPY_35:
+            p->speed_mode=SPEED_CAV; p->rpm=300; p->order=12; p->diameter_mm=86; p->platters=1; p->heads=2; p->cylinders=80;
+            p->inner_mm=24.6875; p->outer_mm=39.5; p->mass_g=0; p->form_factor=3.5;
+            p->actuator=1; p->transmission=1; p->pole_pairs=6; p->exposure=3; break;
+        case DL_FLOPPY_525:
+            p->speed_mode=SPEED_CAV; p->rpm=300; p->order=6; p->diameter_mm=130; p->platters=1; p->heads=2; p->cylinders=80;
+            p->inner_mm=36.5125; p->outer_mm=57.15; p->mass_g=0; p->form_factor=5.25;
+            p->actuator=1; p->transmission=2; p->pole_pairs=3; p->exposure=2; break;
+        case DL_CD:
+            p->speed_mode=SPEED_CLV; p->rpm=480; p->order=12; p->diameter_mm=120; p->platters=1; p->heads=1; p->cylinders=0;
+            p->inner_mm=24; p->outer_mm=58; p->mass_g=16; p->form_factor=5.25;
+            p->actuator=3; p->transmission=1; p->pole_pairs=6; p->exposure=4; break;
+        case DL_DVD:
+            p->speed_mode=SPEED_CLV; p->rpm=1389; p->order=12; p->diameter_mm=120; p->platters=1; p->heads=1; p->cylinders=0;
+            p->inner_mm=24; p->outer_mm=58; p->mass_g=16; p->form_factor=5.25;
+            p->actuator=3; p->transmission=1; p->pole_pairs=6; p->exposure=4; break;
+        case DL_ZIP:
+            p->speed_mode=SPEED_CAV; p->rpm=2941; p->order=8; p->diameter_mm=95; p->platters=1; p->heads=2; p->cylinders=2891;
+            p->inner_mm=23; p->outer_mm=40.5; p->mass_g=0; p->form_factor=3.5;
+            p->actuator=2; p->transmission=1; p->pole_pairs=4; p->exposure=3; break;
+        case DL_JAZ:
+            p->speed_mode=SPEED_CAV; p->rpm=5400; p->order=8; p->diameter_mm=95; p->platters=2; p->heads=4; p->cylinders=0;
+            p->inner_mm=23; p->outer_mm=44.5; p->mass_g=0; p->form_factor=3.5;
+            p->actuator=2; p->transmission=1; p->pole_pairs=4; p->exposure=3; break;
+        case DL_MO:
+            p->speed_mode=SPEED_CAV; p->rpm=3600; p->order=8; p->diameter_mm=86; p->platters=1; p->heads=1; p->cylinders=0;
+            p->inner_mm=22; p->outer_mm=40; p->mass_g=0; p->form_factor=3.5;
+            p->actuator=2; p->transmission=1; p->pole_pairs=4; p->exposure=3; break;
+        case DL_REMOVABLE:
+            p->speed_mode=SPEED_CAV; p->rpm=3600; p->order=8; p->diameter_mm=95; p->platters=1; p->heads=2; p->cylinders=0;
+            p->inner_mm=22; p->outer_mm=44; p->mass_g=0; p->form_factor=3.5;
+            p->actuator=2; p->transmission=1; p->pole_pairs=4; p->exposure=3; break;
+        case DL_TAPE:
+            p->speed_mode=SPEED_LINEAR; p->rpm=180; p->order=1; p->diameter_mm=0; p->platters=0; p->heads=1; p->cylinders=0;
+            p->inner_mm=0; p->outer_mm=0; p->mass_g=0; p->form_factor=5.25;
+            p->actuator=4; p->transmission=2; p->pole_pairs=0; p->exposure=3; break;
+        default:
+            p->speed_mode=SPEED_UNSPECIFIED; p->rpm=1800; p->order=1; p->diameter_mm=0; p->platters=0; p->heads=0; p->cylinders=0;
+            p->inner_mm=0; p->outer_mm=0; p->mass_g=0; p->form_factor=0;
+            p->actuator=0; p->transmission=0; p->pole_pairs=0; p->exposure=0; break;
+    }
+}
 void model_init(Project *p)
 {
     memset(p,0,sizeof(*p));
@@ -47,8 +146,9 @@ void model_init(Project *p)
 }
 static int valid(const Project *p)
 {
-    if(!p || p->actuator<0 || p->actuator>2 || p->transmission<0 || p->transmission>2 ||
-       p->pole_pairs<0 || p->pole_pairs>2048 || p->exposure<0 || p->exposure>2 ||
+    if(!p || p->kind<0 || p->kind>=DL_KIND_COUNT || p->speed_mode<0 || p->speed_mode>=SPEED_MODE_COUNT ||
+       p->actuator<0 || p->actuator>4 || p->transmission<0 || p->transmission>4 ||
+       p->pole_pairs<0 || p->pole_pairs>2048 || p->exposure<0 || p->exposure>4 ||
        !(p->form_factor>=0 && p->form_factor<1000) || p->count<0 || p->count>LABEL_CAPACITY || !memchr(p->name,0,sizeof(p->name))
        || strpbrk(p->name,"\r\n\t") || !(p->rpm>=0 && p->rpm<=100000)
        || !(p->order>=0 && p->order<=100000)) return 0;
@@ -65,11 +165,13 @@ static int valid(const Project *p)
     }
     return 1;
 }
-static void fields(FILE *f,const Project *p)
+static void fields(FILE *f,const Project *p,int force_device)
 {
     fprintf(f,"name %s\ngeometry %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
             p->name,p->rpm,p->order,p->diameter_mm,p->platters,p->heads,p->cylinders,p->inner_mm,p->outer_mm,p->mass_g);
     fprintf(f,"design %d %d %d %d %.17g\n",p->actuator,p->transmission,p->pole_pairs,p->exposure,p->form_factor);
+    if(force_device || p->kind!=DL_HDD || p->speed_mode!=SPEED_UNSPECIFIED)
+        fprintf(f,"device %s %s\n",model_kind_id(p->kind),model_speed_id(p->speed_mode));
 }
 static int finish(FILE *f)
 {
@@ -81,7 +183,7 @@ int model_save(const char *file,const Project *p)
     FILE *f=open_file(file,1); if(!f) return 0;
     int version=1;
     EACH(i,p) if(p->labels[i].smooth) version=2;
-    fprintf(f,"DRIVE_LABELS %d\n",version); fields(f,p);
+    fprintf(f,"DRIVE_LABELS %d\n",version); fields(f,p,0);
     EACH(i,p) {
         const Label *a=p->labels+i;
         fprintf(f,"%s %.17g %.17g %.17g %.17g",a->type,a->start,a->end,a->value,a->aux);
@@ -115,6 +217,16 @@ int model_load(const char *file,Project *p)
         if(!strncmp(s,"design ",7)) {
             if(sscanf(s,"design %d %d %d %d %lf %c",&q->actuator,&q->transmission,
                &q->pole_pairs,&q->exposure,&q->form_factor,&extra)!=5) goto done;
+            continue;
+        }
+        if(!strncmp(s,"device ",7)) {
+            char kind_buf[32]="",speed_buf[32]="";
+            int n=sscanf(s,"device %31s %31s %c",kind_buf,speed_buf,&extra);
+            if(n<1 || n>2) goto done;
+            int k=model_kind_from_id(kind_buf);
+            int sm=n==2 ? model_speed_from_id(speed_buf) : SPEED_UNSPECIFIED;
+            if(k<0 || sm<0) goto done;
+            q->kind=k; q->speed_mode=sm;
             continue;
         }
         if(q->count>=LABEL_CAPACITY) goto done;
@@ -500,7 +612,9 @@ int model_export(const char *file,const Project *src,const float *x,int rate,Fra
 {
     if(!check(src,x,rate,count,out,cap)) return 0;
     if(src->count<1) return msg(out,cap,"Add a label or curve point before exporting.");
-    if(!(src->order>0 && src->rpm>0)) return msg(out,cap,"Set rated RPM and order.");
+    int need_shaft=0;
+    EACH(i,src) if(ramp(src->labels+i) || point(src->labels+i)) need_shaft=1;
+    if(need_shaft && !(src->order>0 && src->rpm>0)) return msg(out,cap,"Set rated RPM and order for speed ramps or curve points.");
     Project *p=malloc(sizeof(*p)); Spectrum *s=malloc(sizeof(*s));
     if(!p || !s) {free(p);free(s);return msg(out,cap,"Out of memory.");}
     *p=*src; qsort(p->labels,p->count,sizeof(Label),by_time);
@@ -524,7 +638,7 @@ int model_export(const char *file,const Project *src,const float *x,int rate,Fra
     model_prepare(p,&fitted);
     FILE *f=open_file(file,1);
     if(!f) { free(s);free(p);return msg(out,cap,"Could not create profile."); }
-    fputs("DRIVE_PROFILE 1\n",f); fields(f,p);
+    fputs("DRIVE_PROFILE 1\n",f); fields(f,p,1);
     fprintf(f,"recording %d %lld\n",rate,count);
     if(p->mass_g>0 && p->outer_mm>0 && p->inner_mm>0)
         fprintf(f,"annular_inertia_proxy %.12g\n",.5e-9*p->mass_g*(p->outer_mm*p->outer_mm+p->inner_mm*p->inner_mm));

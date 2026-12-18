@@ -101,7 +101,57 @@ int main(void)
     CHECK(model_export("smoothed.profile",&q,x,R,N,text,sizeof(text)));
     q.labels[2].smooth=101;
     CHECK(!model_save("bad.labels",&q));
+
+    /* Multi-device types: Floppy, CD/DVD, Iomega Zip/Jaz, MO, Removable, Tape. */
+    for(int dk=0;dk<DL_KIND_COUNT;dk++) {
+        CHECK(model_kind_from_id(model_kind_id(dk))==dk);
+        CHECK(model_kind_title(dk)!=NULL && model_kind_default_voice(dk)!=NULL);
+        model_init(&p);
+        model_apply_kind(&p,dk);
+        CHECK(p.kind==dk);
+        p.labels[p.count++]=(Label){"insert",0.1,0.5,0,0,0};
+        p.labels[p.count++]=(Label){"click",1.0,1.05,0,0,0};
+        p.labels[p.count++]=(Label){"eject",2.0,2.4,0,0,0};
+        CHECK(model_save("device-kind.labels",&p));
+        CHECK(model_load("device-kind.labels",&q));
+        CHECK(q.kind==dk && q.speed_mode==p.speed_mode && q.actuator==p.actuator && q.exposure==p.exposure);
+    }
+    /* Iomega Zip with cartridge insert, head load, click, read and eject. */
+    model_init(&p);
+    model_apply_kind(&p,DL_ZIP);
+    strcpy(p.name,"Iomega Zip 100");
+    p.labels[p.count++]=(Label){"insert",0.1,0.45,0,0,0};
+    p.labels[p.count++]=(Label){"headload",0.5,0.65,0,0,0};
+    p.labels[p.count++]=(Label){"read",1.0,2.0,100,0,0};
+    p.labels[p.count++]=(Label){"click",2.2,2.28,0,0,0};
+    p.labels[p.count++]=(Label){"eject",3.0,3.5,0,0,0};
+    CHECK(model_save("zip.labels",&p) && model_load("zip.labels",&q));
+    CHECK(q.kind==DL_ZIP && q.rpm==2941 && q.count==5);
+    CHECK(model_export("zip.profile",&q,x,R,N,text,sizeof(text)));
+
+    /* Purely mechanical optical tray recording with zero RPM / no ramps. */
+    model_init(&p);
+    model_apply_kind(&p,DL_DVD);
+    p.rpm=0; p.order=0;
+    p.labels[p.count++]=(Label){"tray_open",0.1,1.3,0,0,0};
+    p.labels[p.count++]=(Label){"tray_close",2.0,3.2,1,0,0};
+    p.labels[p.count++]=(Label){"clamp",3.2,3.4,0,0,0};
+    p.labels[p.count++]=(Label){"focus",3.5,4.1,0,0,0};
+    CHECK(model_save("dvd-tray.labels",&p) && model_load("dvd-tray.labels",&q));
+    CHECK(q.kind==DL_DVD && q.speed_mode==SPEED_CLV && q.rpm==0);
+    CHECK(model_export("dvd-tray.profile",&q,x,R,N,text,sizeof(text)));
+
+    /* Floppy 3.5" step burst + recalibrate. */
+    model_init(&p);
+    model_apply_kind(&p,DL_FLOPPY_35);
+    p.labels[p.count++]=(Label){"track0",0.2,0.5,0,0,0};
+    p.labels[p.count++]=(Label){"step",1.0,1.2,12,3,0};
+    CHECK(model_save("floppy.labels",&p) && model_load("floppy.labels",&q));
+    CHECK(q.kind==DL_FLOPPY_35 && q.cylinders==80);
+    CHECK(model_export("floppy.profile",&q,x,R,N,text,sizeof(text)));
+
     puts("Smoothing, harmonic conversion, pins, ramp isolation and persistence passed.");
     puts("Scoped tracing, manual edits, exclusions, field validation and repeatable export passed.");
+    puts("Multi-device presets (HDD, ST-506, Floppy, CD/DVD, Zip/Jaz, MO, Removable, Tape) passed.");
     return 0;
 }

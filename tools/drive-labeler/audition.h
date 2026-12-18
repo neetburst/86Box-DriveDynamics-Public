@@ -7,6 +7,7 @@
 typedef struct {
     Project project;
     char base[96];
+    char enclosure[64];
     double begin,end;
     float *pcm;
     int count,skipped;
@@ -14,5 +15,7 @@ typedef struct {
 } Audition;
 int audition_load(const wchar_t *absolute_path);
 const char *audition_profile(int index);
+int audition_profile_kind(const char *name);
+const char *audition_case(int index);
 int audition_render(Audition *job,int (*cancelled)(void));
 #endif

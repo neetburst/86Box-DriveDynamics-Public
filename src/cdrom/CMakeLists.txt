@@ -58,5 +58,5 @@ if (WIN32)
 endif()
 
 if(PHYSICAL_STORAGE)
-    set_property(SOURCE cdrom.c APPEND PROPERTY COMPILE_DEFINITIONS PHYSICAL_STORAGE)
+    set_property(SOURCE cdrom.c cdrom_image.c cdrom_mitsumi.c cdrom_mke.c APPEND PROPERTY COMPILE_DEFINITIONS PHYSICAL_STORAGE)
 endif()

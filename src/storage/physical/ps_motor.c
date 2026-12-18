@@ -17,7 +17,7 @@ static void parked_tick(ps_drive *d)
     const double load=c->kind>=PS_CD ? 0 : s->head_load;
     const double lens=fabs(d->pickup.state.focus_a)+fabs(d->pickup.state.tracking_a);
     const double actuator=c->kind<=PS_FLOPPY_525 ? d->head.rail_a : fabs(s->actuator_current);
-    const double supply=c->voltage-c->supply_r*(actuator+lens+.06*s->write_gate);
+    const double supply=c->voltage-c->supply_r*(actuator+lens+.06*s->write_gate+fabs(d->loader.current));
     if (c->balls) ps_rolling_tick(d);
     s->contact=ps_clip(.24*c->wear*load,0,1);
     for (unsigned j=0;j<d->substeps;++j) {
@@ -41,7 +41,8 @@ static void motor_tick(ps_drive *d)
     ps_state *s = &d->s;
     const double h = d->dt/d->substeps;
     const double speed_ratio = d->mfm.mini && !d->mfm.fallback ? mini_fw_rpm_factor(d->mfm.mini) : 1;
-    const double target = speed_ratio*s->target_rpm*PS_TAU/60;
+    const double rpm = (d->scsi.signals & PS_SCSI_MOTOR) ? d->scsi.motor_rpm : s->target_rpm;
+    const double target = d->scsi.inhibit>0 ? 0 : speed_ratio*rpm*PS_TAU/60;
     /* ST-225 START energizes two phase windings in series. Reduce
      * the pair to its line resistance, inductance and flux linkage.
      * The controller changes connection after counting Hall events. */
@@ -107,7 +108,20 @@ static void motor_tick(ps_drive *d)
         const double room = err>=0 ? c->max_current-base : .65*c->max_current+base;
         const double demand = kp*err;
         const double fraction = room/sqrt(room*room+demand*demand+1e-24);
-        const double ref = base+demand*fraction;
+        double ref = base+demand*fraction;
+        /* Soft-start the spindle bridge after a disc change. Limit
+         * the current command upstream of back EMF and winding losses.
+         * Braking and ordinary speed changes keep full authority. */
+        if (c->kind>=PS_CD && target && (!d->loader.directory_valid || d->loader.current_limit<1)) {
+            double *limit=&d->loader.current_limit;
+            /* Budget acceleration torque J*omega/t for gentle lead-in
+             * acquisition. Full current is available after validation. */
+            const double ceiling=d->loader.directory_valid ? 1 :
+                fmin(1,(inertia_per_amp*target/.95+feed)/c->max_current);
+            *limit+=(ceiling-*limit)*h/(.115+h);
+            if (ceiling==1 && *limit>.9999) *limit=1;
+            ref=fmin(ref,*limit*c->max_current);
+        }
         if (!target) d->integral = 0;
         else {
             const double offset = err/(.012*target);
@@ -118,7 +132,7 @@ static void motor_tick(ps_drive *d)
         double resistance = series*c->winding_r*(1+.00393*(s->winding_c-24));
         if (brake_paths>0) resistance/=brake_paths;
         const double actuator = c->kind<=PS_FLOPPY_525 ? d->head.rail_a : fabs(s->actuator_current);
-        double supply = v0 - c->supply_r*(fabs(s->current*s->duty)+actuator+lens+.06*s->write_gate);
+        double supply = v0 - c->supply_r*(fabs(s->current*s->duty)+actuator+lens+.06*s->write_gate+fabs(d->loader.current));
         s->bus_voltage += (ps_clip(supply,.01,c->voltage)-s->bus_voltage)*h/(.00033+h);
         double emf = kt*d->omega;
         s->duty = target ? ps_clip((emf + ref*resistance)/s->bus_voltage,-1,1) : 0;
@@ -133,9 +147,7 @@ static void motor_tick(ps_drive *d)
          * resistance heats the copper. Do not energize a stopped motor. */
         const double alpha=d->substeps==1 && !brake_paths && (target||!d->brake_ohms)
                            ? d->winding_alpha : -expm1(-h*loop_r/(series*c->winding_l));
-        if (d->substeps == 1) {
-            s->current += (equilibrium-s->current)*alpha;
-        } else {
+        if (d->substeps != 1) {
             /* In detailed mode resolve the switching carrier and winding heat. */
             /* Integrate the on-time across both PWM edges. A point sample
              * quantizes the duty and can make the speed loop hunt. */
@@ -152,8 +164,43 @@ static void motor_tick(ps_drive *d)
             } else d->ripple=end;
             double applied = copysign(s->bus_voltage*(on/advance),s->duty);
             if (target) equilibrium = (applied-emf)/resistance;
-            s->current += (equilibrium-s->current)*alpha;
         }
+        /* Reduced sensorless start. Estimate an audible low-speed
+         * current regulator from the ~800 Hz harmonic spacing in the
+         * slim drive. As the back EMF becomes usable the normal bridge
+         * takes over. Both paths command the same mean voltage. */
+        if(d->slim_start && target && ref>0 && emf<.137) {
+            double blend=ps_clip((.137-emf)/.039,0,1);
+            blend*=blend*(3-2*blend);
+            /* Keep holding current between pulses until the mean
+             * torque can sustain rotation against bearing drag. */
+            const double margin=ps_clip((ref*kt/drag-.46)/.51,0,1);
+            blend*=margin*margin*(3-2*margin);
+            /* A current-controlled switching cycle stretches with
+             * incremental inductance. Use the actual electrical angle
+             * to estimate pole saliency and winding transfer ripple. */
+            const double electrical=angle*c->pole_pairs;
+            const double inductance=1+.012*sin(2*electrical)+.009*sin(6*electrical);
+            const double advance=800*h/inductance;
+            const double rail=fmin(s->bus_voltage,fmax(3.3,emf+ref*resistance));
+            const double duty=ps_clip((emf+ref*resistance)/rail,0,1);
+            const double end=d->launch_phase+advance;
+            /* Split the active time between two half-cycles. A small
+             * imbalance in the conducting paths leaves the fundamental
+             * alongside the two switching edges per electrical cycle. */
+            const double skew=.09*sin(electrical)*fmin(duty,1-duty);
+            const double first=.5*duty+skew,second=.5*duty-skew;
+            double on=fmin(end,first)-fmin(d->launch_phase,first)
+                     +ps_clip(end-.5,0,second)-ps_clip(d->launch_phase-.5,0,second);
+            d->launch_phase=end;
+            if(end>=1) {
+                d->launch_phase-=1;
+                on+=fmin(d->launch_phase,first);
+            }
+            const double pulsed=(rail*on/advance-emf)/resistance;
+            equilibrium+=blend*(pulsed-equilibrium);
+        }
+        s->current += (equilibrium-s->current)*alpha;
         s->current = ps_clip(s->current,target ? -c->max_current : -d->brake_limit,c->max_current);
         double r = sin(angle);
         const double motor_turn=c->kind==PS_FLOPPY_525 ?
@@ -181,7 +228,12 @@ static void motor_tick(ps_drive *d)
         d->incoming_current+=alpha*(s->current-d->incoming_current);
         /* Eccentric air gap varies flux linkage over a revolution. */
         const double transfer=(d->single_hall ? .68 : .27) * (1+.45*c->imbalance*r);
-        const double missing=transfer*(s->current-d->incoming_current-.24*d->outgoing_current);
+        /* During a chopped launch, current in an already selected leg
+         * follows the RL branch. Only the freewheeling phase carries
+         * a commutation deficit. A PWM edge is not a sector change. */
+        const double deficit=d->slim_start ? .76*d->outgoing_current :
+                             s->current-d->incoming_current-.24*d->outgoing_current;
+        const double missing=transfer*deficit;
         const double notch=kt*missing;
         s->commutation_torque+=notch/d->substeps;
         s->torque = s->current*kt*(1+.026*cog)-notch;
@@ -192,10 +244,21 @@ static void motor_tick(ps_drive *d)
         if (s->faults & PS_FAULT_STALL) s->load_torque += c->max_current*c->torque_constant*2;
         /* Static friction holds the rotor until breakaway. A stalled
          * rotor stays in its current sector regardless of elapsed time. */
+        /* Current chopping can move the hub a fraction of a turn and
+         * let it pause between pulses. Bearing contacts need dwell to
+         * regain the full static preload after the first slip. */
+        if(d->slim_start) {
+            if(d->omega>0) d->static_preload=0;
+            else if(!target) d->static_preload=1;
+            else d->static_preload+=(1-d->static_preload)*h/(.022+h);
+        }
         if (d->omega==0 && s->torque>0) {
-            const double stiction=drag*(.30+.55*c->wear);
+            const double stiction=drag*(.30+.55*c->wear)*d->static_preload;
             if (s->torque<=s->load_torque+stiction) s->load_torque=s->torque;
-            else s->breakaway_torque=stiction;
+            else {
+                s->breakaway_torque=stiction;
+                if(d->slim_start) d->static_preload=0;
+            }
         }
         double before = d->omega;
         d->omega = ps_clip(before+h*(s->torque-s->load_torque)/c->inertia,0,PS_TAU*400);

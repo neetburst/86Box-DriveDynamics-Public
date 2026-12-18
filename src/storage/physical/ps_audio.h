@@ -22,7 +22,11 @@ typedef struct ps_audio {
     ps_bearing bearing_model;
     ps_audio_mode mode[PS_AUDIO_MODES];
     ps_audio_mode carriage[6];
-    ps_audio_mode rail, bay, bracket, cage, upper[4], shoe_modes[3];
+    ps_audio_mode rail, bracket, cage, upper[4], shoe_modes[3];
+    struct {
+        ps_audio_mode mode[6];
+        double velocity, load, k, scale;
+    } bay;
     ps_audio_mode guide_mount[2], guide_base, carrier, panel;
     const char   *case_name;
     double        leakage, cover, cover_k, preload, mount_speed, shoe, clamp_loss;
@@ -46,13 +50,19 @@ typedef struct ps_audio {
     double        last_coil, last_load, last_head, winding, torque;
     double        motor_dc, coil_dc, load_dc, guide_mm, guide_level, finish_mm, finish_gain;
     double        airflow, air_dc, bearing, friction, slide;
-    double        pickup_velocity, mesh_load;
+    double        pickup_velocity, mesh_load, screw_turn, screw_rate;
+    ps_audio_mode rail_bend[3];
+    double        rail_input[2];
+    double        objective_load, shoe_low, shoe_high, shoe_kl, shoe_kh;
     double        liner, head_grain;
     double        body, shock;
     double        k_air, k_rumble, k_hiss, k_body;
     double        radiation_lp, radiation_k;
     double        k_shock, k_motor, k_act, k_load, k_flux;
     double        rate, inv_rate, inv_speed, inv_current, inv_velocity;
+    double        stator_pressure;
+    ps_audio_mode stator_flex;
+    int           slim;
     uint32_t      noise_key, phase_step;
 } ps_audio;
 
@@ -60,6 +70,7 @@ void  ps_audio_init(ps_audio *a, const ps_config *c);
 int ps_room_setup(ps_audio *a, const ps_config *c, unsigned enclosure);
 unsigned ps_surface_index(const char *name);
 double ps_room_tick(struct ps_room *room, double direct, double vents);
-float ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_sq);
+float ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_sq,
+                    double loader_sound, double loader_kick);
 
 #endif

@@ -7,6 +7,9 @@
 #include <86box/86box.h>
 #include <86box/thread.h>
 #include "physical/physical_storage.h"
+#include "physical/ps_floppy_flux.h"
+#include "physical/ps_optical_signal.h"
+extern ps_86o *cdrom_image_optics(unsigned id);
 #include "physical/physical_media.h"
 #include "physical/physical_st412.h"
 #include <math.h>
@@ -22,13 +25,21 @@ typedef struct {
     ps_drive *drive;
     ps_config config;
     uint32_t idle, generation;
-    unsigned rendered, bus_kind, last_controller;
+    unsigned rendered, bus_kind, last_controller, toc_tracks;
     double position;
-    int running, muted, floppy_rpm;
+    int running, muted, floppy_rpm, loading_known;
     unsigned last_lines;
 } drive_slot;
 static drive_slot slots[FDD_COUNT + HDD_COUNT + CD_COUNT];
+/* The FDC only sees completed blocks, never a worker-owned drive.
+ * The bit clock can tick millions of times per second. It must not
+ * synchronize the worker or advance the mechanical solver per cell. */
+static ps_floppy_flux floppy_flux[FDD_COUNT];
+static unsigned floppy_starting[FDD_COUNT];
 static const char *profiles[FDD_COUNT + HDD_COUNT + CD_COUNT];
+static const char *scsi_models[HDD_COUNT];
+static int scsi_stopped[HDD_COUNT];
+static int scsi_wait;
 static int trace, detailed;
 static int flux_mode;
 /* The block backend runs on the emulation thread. The sound worker
@@ -98,6 +109,7 @@ typedef struct optical_request {
     uint64_t last, since;
 } optical_request;
 static optical_request requests[CD_COUNT];
+static uint64_t tray_deadline[CD_COUNT];
 static uint64_t elapsed;
 
 static void publish_optical(void)
@@ -107,11 +119,33 @@ static void publish_optical(void)
         if (!slot->drive || !slot->generation || requests[i].published==slot->generation) continue;
         ps_state state;
         ps_get_state(slot->drive,&state);
-        if (!state.locked) continue;
+        if (!state.locked || ps_optical_pending(slot->drive)) continue;
         requests[i].published=slot->generation;
         if (trace) always_log("Storage optical %u ready at %.3f rpm, elapsed %.3f s\n",
                               i,state.rpm,(double)(elapsed-requests[i].since)/RATE);
     }
+}
+
+static void publish_floppy_flux(void)
+{
+    if (!flux_mode) return;
+    for (unsigned i=0;i<FDD_COUNT;i++) {
+        if (!ps_floppy_flux_update(&floppy_flux[i],slots[i].drive,flux_mode==2))
+            floppy_flux[i].period_scale=0;
+    }
+}
+
+int storage_physics_fdd_flux(unsigned id, ps_floppy_flux *out)
+{
+    if (!timeline || !flux_mode || id>=FDD_COUNT || !out) return 0;
+    *out=floppy_flux[id];
+    /* No completed block yet after MOTOR ON. Poll slowly until the
+     * first speed estimate rather than assuming nominal RPM. */
+    if (!out->period_scale) {
+        if (!floppy_starting[id]) return 0;
+        *out=(ps_floppy_flux){.period_scale=40};
+    }
+    return 1;
 }
 
 int storage_physics_optical_busy(unsigned id)
@@ -126,8 +160,14 @@ int storage_physics_optical_busy(unsigned id)
 void storage_physics_select(unsigned id, int hard_disk, const char *name)
 {
     synchronize();
+    if (hard_disk && id<HDD_COUNT) scsi_models[id]=NULL;
     if (id < (hard_disk ? HDD_COUNT : FDD_COUNT))
         profiles[(hard_disk ? FDD_COUNT : 0) + id] = name;
+}
+void storage_physics_scsi_select(unsigned id,const char *preset)
+{
+    synchronize();
+    if (id<HDD_COUNT) scsi_models[id]=preset ? preset : "";
 }
 static float mix[BLOCK];
 static float mount_load[BLOCK];
@@ -154,8 +194,13 @@ void storage_physics_close(void)
         ps_destroy(slots[i].drive);
     elapsed=0;
     memset(requests,0,sizeof(requests));
+    memset(tray_deadline,0,sizeof(tray_deadline));
     memset(slots, 0, sizeof(slots));
+    memset(floppy_flux,0,sizeof(floppy_flux));
+    memset(floppy_starting,0,sizeof(floppy_starting));
     memset(profiles, 0, sizeof(profiles));
+    memset(scsi_models,0,sizeof(scsi_models));
+    memset(scsi_stopped,0,sizeof(scsi_stopped));
     memset(mix, 0, sizeof(mix));
 }
 void storage_physics_start(const int *clock)
@@ -164,6 +209,8 @@ void storage_physics_start(const int *clock)
     if (ps_version() == PS_ABI_VERSION) { timeline=clock; clock_pos=&render_frame; }
     else always_log("Storage DLL ABI mismatch, mechanical audio disabled.\n");
     trace = getenv("86BOX_STORAGE_TRACE") != NULL;
+    const char *wait=getenv("86BOX_STORAGE_SCSI_READY");
+    scsi_wait=wait && !strcmp(wait,"1");
 #ifdef STORAGE_DETAILED
     detailed = 1;
 #else
@@ -192,7 +239,17 @@ static void advance(drive_slot *slot, unsigned end)
         if (slot->idle && n > slot->idle) n = slot->idle;
         if (desk) ps_render_load(slot->drive,buf,load,n);
         else ps_render(slot->drive, buf, n);
-        if (trace && slot->config.kind == PS_ST506) {
+        ps_scsi_state controller;
+        if (trace && ps_get_scsi(slot->drive,&controller)) {
+            unsigned signals=ps_scsi_signals(slot->drive);
+            unsigned status=1+controller.phase+8*controller.overlay+16*signals+128*controller.fault;
+            if (status!=slot->last_controller) {
+                always_log("Storage SCSI %s phase %u ROM %u PC %04x overlay %u pulses %u fault %u signals %u\n",
+                           scsi_models[(slot-slots)-FDD_COUNT],controller.phase,controller.firmware,
+                           controller.pc,controller.overlay,controller.pulses,controller.fault,signals);
+                slot->last_controller=status;
+            }
+        } else if (trace && slot->config.kind == PS_ST506) {
             ps_mfm_state m;
             if (ps_get_mfm(slot->drive,&m)) {
                 unsigned status = 1 + m.source + 4*m.ready + 8*m.seek_complete;
@@ -223,8 +280,41 @@ static void advance(drive_slot *slot, unsigned end)
         }
     }
 }
-static void attach_drive_rom(ps_drive *drive)
+static int scsi_rom(const char *file,uint8_t *data,size_t size)
 {
+    const char *folder=getenv("86BOX_STORAGE_ROMS");
+    char path[4096];
+    int custom=folder && *folder;
+    int n=snprintf(path,sizeof(path),"%s/%s",custom ? folder : "roms/hdd/scsi",file);
+    if (n<0 || (size_t)n>=sizeof(path)) return 0;
+    FILE *f=custom ? plat_fopen(path,"rb") : rom_fopen(path,"rb");
+    if (!f) return 0;
+    int ok=fread(data,1,size,f)==size && fgetc(f)==EOF && !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+static void attach_drive_rom(ps_drive *drive,unsigned kind)
+{
+    uint32_t size;
+    const char *file=ps_scsi_load_file(drive,&size);
+    if (file) {
+        uint8_t *data=malloc(size);
+        int ok=data && scsi_rom(file,data,size) && ps_scsi_load(drive,data,size,NULL,0);
+        free(data);
+        if (trace) always_log("Storage 18LP %s %s\n",file,ok ? "C166 loaded" : "using timing model");
+        return;
+    }
+    if (kind!=PS_ST506) return;
+    ps_scsi_state state;
+    if (ps_get_scsi(drive,&state)) {
+        uint8_t rom[4096],overlay[8192];
+        int ok=scsi_rom("st-225n_80022-501.bin",rom,sizeof(rom)) &&
+               scsi_rom("firmware_track_marker_7.bin",overlay,sizeof(overlay)) &&
+               ps_scsi_load(drive,rom,sizeof(rom),overlay,sizeof(overlay));
+        if (trace) always_log("Storage ST225N %s\n",ok ? "8051 ROM and service track loaded" : "using timing model");
+        return;
+    }
     const char *name = ps_mfm_rom_name(drive);
     if (!name) return;
     const char *folder = getenv("86BOX_STORAGE_ROMS");
@@ -274,6 +364,10 @@ static drive_slot *get_slot(unsigned index, unsigned kind, unsigned rpm, int tra
             name = NULL;
         }
         if (name && (!strcmp(name,"auto") || !strcmp(name,"none"))) name = NULL;
+        if (name && (kind==PS_CD || kind==PS_DVD)) {
+            if (!strcmp(name,"quicktray")) name=kind==PS_CD ? "cd-quicktray" : "dvd-quicktray";
+            else if (!strcmp(name,"slim")) name=kind==PS_CD ? "cd-slim" : "dvd-slim";
+        }
         if (!name && kind==PS_FLOPPY_35) name="epson-sd800";
         if (!name && kind==PS_FLOPPY_525 && tracks>50) name="epson-sd700";
         ps_config tuned;
@@ -295,11 +389,12 @@ static drive_slot *get_slot(unsigned index, unsigned kind, unsigned rpm, int tra
             if (kind == PS_FLOPPY_525) slot->config.track_pitch_mm = 25.4/(tracks>50 ? 96 : 48);
             slot->config.inner_mm = slot->config.outer_mm - tracks*slot->config.track_pitch_mm;
         }
-        slot->drive = ps_create(&slot->config);
+        const char *scsi=hdd && !slot->config.profile ? scsi_models[index-FDD_COUNT] : NULL;
+        slot->drive=scsi ? ps_scsi_create(&slot->config,scsi) : ps_create(&slot->config);
         if (slot->drive) ps_set_case(slot->drive,active_case);
         if (slot->drive && hdd) {
             ps_mfm_state m;
-            attach_drive_rom(slot->drive);
+            attach_drive_rom(slot->drive,slot->config.kind);
             /* The last data cylinder approximates the inner landing zone. */
             if (ps_get_mfm(slot->drive,&m)) ps_mfm_rest(slot->drive,m.cylinders-1);
         }
@@ -354,6 +449,31 @@ static void apply_hdd(unsigned id, int stepper, unsigned rpm, double position, u
     slot->idle = gate ? RATE/10 : 0;
     if (trace) always_log("Storage HDD %u gate %u position %.6f\n",id,gate,slot->position);
 }
+void storage_physics_scsi_motor(unsigned id,int start)
+{
+    if (!timeline || id>=HDD_COUNT || !scsi_models[id]) return;
+    synchronize();
+    drive_slot *slot=&slots[FDD_COUNT+id];
+    if (!slot->drive || slot->running==!!start) return;
+    advance(slot,(unsigned)render_frame);
+    scsi_stopped[id]=!start;
+    slot->running=!!start;
+    slot->idle=0;
+    ps_access(slot->drive,slot->position,PS_IDLE,slot->running);
+}
+
+unsigned storage_physics_scsi_sense(unsigned id)
+{
+    if (!timeline || id>=HDD_COUNT || !scsi_models[id]) return 0;
+    if (scsi_stopped[id]) return 2; /* 04/02, initialization required */
+    if (!scsi_wait) return 0;
+    drive_slot *slot=&slots[FDD_COUNT+id];
+    synchronize();
+    if (!slot->drive) return 0;
+    advance(slot,(unsigned)render_frame);
+    return (ps_hdd_lines(slot->drive)&PS_HDD_READY) ? 0 : 1;
+}
+
 static void apply_travel(unsigned id, uint32_t cylinders, double adjacent_us, double full_us)
 {
     if (id >= HDD_COUNT) return;
@@ -398,14 +518,31 @@ uint8_t storage_physics_hdd_lines(unsigned id)
  * time. An unsuccessful probe must leave the live target unchanged. */
 double storage_physics_seek(unsigned id, double position, unsigned gate, double budget, double overhead)
 {
+    double total=storage_physics_access(id,position,gate,budget,overhead,0,0);
+    return total<0 ? -1 : total-overhead;
+}
+
+double storage_physics_access(unsigned id,double position,unsigned gate,double budget,
+                              double overhead,uint32_t sector,uint32_t spt)
+{
     synchronize();
     if (!clock_pos || id >= HDD_COUNT) return -1;
     drive_slot *slot = &slots[FDD_COUNT + id];
     if (!slot->drive) return -1;
     advance(slot,(unsigned)*clock_pos);
     position = position > 1 ? 1 : position;
-    double us = ps_seek_time_us(slot->drive,position,gate);
-    if (us < 0) return -1;
+    double us = spt ? ps_scsi_sector_us(slot->drive,position,gate,sector,spt) : -1;
+    if (us>=0) overhead=0; /* Already includes the sector wait. */
+    else us=ps_seek_time_us(slot->drive,position,gate);
+    if (us < 0) {
+        /* Compatibility mode can accept commands before startup completes.
+         * Preserve the last target, but never commit a cache budget probe. */
+        if (scsi_models[id] && slot->running && !budget) {
+            slot->position=position;
+            ps_access(slot->drive,position,PS_IDLE,1);
+        }
+        return -1;
+    }
     if (!budget || us+overhead <= budget) {
         slot->position = position;
         ps_access(slot->drive,position,gate,1);
@@ -413,7 +550,7 @@ double storage_physics_seek(unsigned id, double position, unsigned gate, double 
         if (trace) always_log("Storage timing HDD %u gate %u position %.6f travel %.2f us other %.2f us\n",
                               id,gate,position,us,overhead);
     }
-    return us;
+    return us+overhead;
 }
 
 double storage_physics_optical_wait(unsigned id)
@@ -429,8 +566,19 @@ double storage_physics_optical_wait(unsigned id)
 static void apply_optical(unsigned id, int dvd, uint32_t lba, uint32_t sectors, unsigned gate, int speed)
 {
     if (id >= CD_COUNT) return;
+    /* Replacing a CD with a DVD (or vice versa) reallocates the physics
+       drive. Preserve the need to verify the newly seated disc. */
+    const drive_slot *old=&slots[FDD_COUNT + HDD_COUNT + id];
+    const int changed=old->drive && old->loading_known && old->bus_kind!=(dvd ? PS_DVD : PS_CD);
+    const unsigned tracks=old->toc_tracks;
     drive_slot *slot = get_slot(FDD_COUNT + HDD_COUNT + id, dvd ? PS_DVD : PS_CD, 0, 0);
     if (!slot) return;
+    if(changed) {
+        ps_load_initial(slot->drive,1,1);
+        slot->toc_tracks=tracks;
+        if(!dvd) ps_optical_toc(slot->drive,tracks);
+        slot->loading_known=1;
+    }
     /* A short image occupies the inner part of a standard disc. */
     const uint32_t full = dvd ? 2295104u : 360000u;
     if (sectors < full) sectors=full;
@@ -485,6 +633,7 @@ typedef struct drive_event {
     double x, y;
     uint32_t lba, sectors, generation;
     int frame;
+    ps_optical_signal optical;
 } drive_event;
 enum { QUEUE_SIZE=512 };
 static drive_event pending[QUEUE_SIZE], batch[QUEUE_SIZE];
@@ -508,6 +657,8 @@ static void dispatch(const drive_event *events, unsigned n)
             case OP_MEDIA:
                 apply_optical(p->id,p->a,p->lba,p->sectors,p->b,p->c);
                 slots[FDD_COUNT+HDD_COUNT+p->id].generation=p->generation;
+                ps_optical_observe(slots[FDD_COUNT+HDD_COUNT+p->id].drive,
+                                   p->optical.bins ? &p->optical : NULL);
                 break;
             case OP_STOP: apply_eject(p->id); break;
         }
@@ -536,6 +687,7 @@ static void finish_block(void)
     memcpy(delay+buffered,ready,2*batch_frames*sizeof(*ready));
     buffered+=2*batch_frames;
     publish_optical();
+    publish_floppy_flux();
     busy=0;
 }
 
@@ -718,12 +870,77 @@ static void enqueue(drive_event cmd)
     pending[count++]=cmd;
 }
 
+uint32_t storage_physics_fdd_media(unsigned id,int large,int tracks,int motor,
+                                   int rpm,int track,int inserted)
+{
+    if (!timeline || id>=FDD_COUNT) return 0;
+    synchronize();
+    apply_fdd(id,large,tracks,motor,rpm,track,PS_IDLE);
+    drive_slot *slot=&slots[id];
+    if (!slot->drive) return 0;
+    if (!slot->loading_known) {
+        ps_load_initial(slot->drive,!inserted,!inserted);
+        slot->loading_known=1;
+    }
+    if (!ps_load_command(slot->drive,inserted ? PS_INSERT : PS_EJECT)) return 0;
+    double delay_us=ps_load_remaining_us(slot->drive);
+    if (trace) always_log("Storage FDD %u %s %.2f ms\n",id,inserted?"insert":"eject",delay_us*.001);
+    return delay_us>0 ? (uint32_t)ceil(delay_us) : 0;
+}
+
+static uint64_t media_clock(void)
+{
+    return elapsed+(timeline && *timeline>0 ? (unsigned)*timeline : 0);
+}
+
+double storage_physics_optical_tray_remaining(unsigned id)
+{
+    if (!timeline || id>=CD_COUNT) return 0;
+    uint64_t now=media_clock();
+    return tray_deadline[id]>now ? (tray_deadline[id]-now)*1e6/RATE : 0;
+}
+
+double storage_physics_optical_tray(unsigned id,int open,int loaded,int dvd,int max_speed,unsigned tracks)
+{
+    if (!timeline || id>=CD_COUNT) return 0;
+    synchronize();
+    unsigned index=FDD_COUNT+HDD_COUNT+id;
+    /* Preserve the inertia of the outgoing disc through braking. A
+     * change of medium type is applied on the next spin command. */
+    unsigned kind=slots[index].drive ? slots[index].bus_kind : dvd ? PS_DVD : PS_CD;
+    drive_slot *slot=get_slot(index,kind,0,0);
+    if (!slot) return 0;
+    if (!slot->loading_known) {
+        ps_load_initial(slot->drive,open || loaded==2,open ? loaded : loaded==2);
+        slot->loading_known=1;
+    }
+    if (max_speed>0 && max_speed<=64) ps_optical_speed(slot->drive,max_speed);
+    if(!open && loaded) {
+        slot->toc_tracks=tracks && tracks<=99 ? tracks : 1;
+        if(kind==PS_CD) ps_optical_toc(slot->drive,slot->toc_tracks);
+    }
+    slot->idle=slot->running=0;
+    requests[id].speed=0;
+    requests[id].gate=PS_IDLE;
+    ps_load_state path;
+    if (!ps_get_load(slot->drive,&path)) return 0;
+    unsigned action=open ? PS_EJECT : !loaded ? PS_CLOSE_EMPTY :
+                    (path.closed && !path.moving) || loaded==2 ? PS_EXCHANGE : PS_INSERT;
+    if (!ps_load_command(slot->drive,action)) return 0;
+    double delay_us=ps_load_remaining_us(slot->drive);
+    tray_deadline[id]=media_clock()+(delay_us>0 ? (uint64_t)llround(delay_us*RATE/1e6) : 0);
+    if (trace) always_log("Storage optical %u tray %s %.2f ms\n",id,
+                          open ? "eject" : loaded ? "insert" : "close empty",delay_us*.001);
+    return delay_us>0 ? delay_us : 0;
+}
+
 void storage_physics_pulse(unsigned id,int direction)
 {
     enqueue((drive_event){.op=OP_PULSE,.id=id,.a=direction});
 }
 void storage_physics_fdd(unsigned id,int large,int tracks,int motor,int rpm,int track,unsigned gate)
 {
+    if (timeline && id<FDD_COUNT) floppy_starting[id]=!!motor;
     enqueue((drive_event){.op=OP_FDD,.id=id,.a=large,.b=tracks,.c=motor,.d=rpm,.e=track,.f=gate});
 }
 void storage_physics_hdd(unsigned id,int stepper,unsigned rpm,double position,unsigned gate)
@@ -739,7 +956,8 @@ void storage_physics_optical(unsigned id,int dvd,uint32_t lba,uint32_t sectors,u
     if (!timeline || id>=CD_COUNT) return;
     optical_request *r=&requests[id];
     uint32_t gap=lba>=r->lba ? lba-r->lba : r->lba-lba;
-    if (!r->generation || gap>8 || speed!=r->speed || gate!=r->gate || elapsed-r->last>=RATE*8) {
+    const int acquire=!r->generation || gap>8 || speed!=r->speed || gate!=r->gate || elapsed-r->last>=RATE*8;
+    if (acquire) {
         ++r->generation;
         r->since=elapsed;
     }
@@ -747,8 +965,19 @@ void storage_physics_optical(unsigned id,int dvd,uint32_t lba,uint32_t sectors,u
     r->last=elapsed;
     r->gate=gate;
     r->lba=lba;
-    enqueue((drive_event){.op=OP_MEDIA,.id=id,.a=dvd,.lba=lba,.sectors=sectors,.b=gate,.c=speed,
-                          .generation=r->generation});
+    drive_event event={.op=OP_MEDIA,.id=id,.a=dvd,.lba=lba,.sectors=sectors,
+                       .b=gate,.c=speed,.generation=r->generation};
+    ps_86o *im=cdrom_image_optics(id);
+    if (im && acquire && gate==PS_IDLE && !lba && speed==1) {
+        /* Base-speed acquisition precedes the first data command. */
+        ps_86o_signal(im,0,1,&event.optical);
+    } else if (im && gate==PS_READ && lba<ps_86o_sectors(im)) {
+        const int valid=(detailed || acquire) ? ps_86o_signal(im,lba,0,&event.optical)
+                                              : ps_86o_signal_fast(im,lba,&event.optical);
+        if (valid && trace && acquire)
+            always_log("Storage optical %u detector LBA %u apertures %u\n",id,lba,event.optical.bins);
+    }
+    enqueue(event);
 }
 void storage_physics_eject(unsigned id)
 {
@@ -772,6 +1001,7 @@ void storage_physics_mix(int32_t *buffer,uint16_t frames,void *priv)
         synchronize();
         render_block(buffer,frames,priv);
         publish_optical();
+        publish_floppy_flux();
         return;
     }
     for (unsigned i=0;i<2u*frames;++i) buffer[i]+=delay[i];

@@ -20,7 +20,7 @@ struct ps_room {
     unsigned tap[WALLS];
     double reflection[WALLS], fraction[WALLS];
     double air_lp, air_hp, room_hp, wall_lp;
-    double k_shell, k_wall, k_high, k_room, vent_gain;
+    double k_shell, k_wall, k_high, k_room, vent_gain, late_gain;
     float samples[];
 };
 
@@ -38,6 +38,19 @@ static void delay_init(path *p, double rate, double metres, double low, double h
     const double h=1-cos(PS_TAU*4000/rate);
     p->pole=ratio/(ratio+h+sqrt(h*(h+2*ratio)));
     p->feed=dc*(1-p->pole);
+}
+
+/* Mean square of the diffuse tail for a unit impulse. The normalized
+ * readout cancels the number of input lines, but every recirculation
+ * contributes energy. Use the low-frequency bound on each return. */
+static double diffuse_energy(const path *lines,unsigned count)
+{
+    double sum=0;
+    for(unsigned i=0;i<count;i++) {
+        const double g=lines[i].feed/(1-lines[i].pole);
+        sum+=1/(1-g*g);
+    }
+    return sum/count;
 }
 
 static inline double clean(double x)
@@ -149,7 +162,16 @@ static int room_setup(ps_audio *a, const ps_config *c, unsigned enclosure,
         r->late[i].buffer=next;
         next+=r->late[i].length;
     }
-    r->vent_gain=box[k].vents;
+    r->vent_gain=box[k].vents/sqrt(diffuse_energy(r->box,AXES));
+    /* Diffuse/direct energy ~ (distance / critical distance)^2.
+     * Front-facing source next to a reflecting surface, Q estimated
+     * as 4. Deduct the first-order images already in the wet signal. */
+    const double rc=.057*sqrt(4*3.2*4.05*2.5/.54);
+    double early_energy=0;
+    for(unsigned i=0;i<WALLS;i++)
+        early_energy+=r->reflection[i]*r->reflection[i];
+    const double budget=fmax(0,direct*direct/(rc*rc)-early_energy);
+    r->late_gain=sqrt(budget/((1+.35*.35*early_energy)*diffuse_energy(r->late,LATE)));
     r->k_shell=-expm1(-PS_TAU*5600/rate);
     r->k_wall=-expm1(-PS_TAU*5900/rate);
     r->k_high=-expm1(-PS_TAU*310/rate);
@@ -191,7 +213,7 @@ double ps_room_tick(struct ps_room *r, double direct, double vents)
     const double late=scatter(r->late,LATE,wall+.35*early);
     /* Fixed headroom for the added paths. No automatic gain pumping
      * as the spindle, individual strokes and their tails overlap. */
-    return .84*(source+early+.93*late);
+    return .84*(source+early+r->late_gain*late);
 }
 
 /* A reduced model of the loaded desktop, foot and lower case seam.

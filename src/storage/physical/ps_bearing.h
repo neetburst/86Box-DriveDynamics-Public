@@ -21,6 +21,7 @@ typedef struct ps_contact_path {
 typedef struct ps_bearing {
     ps_bearing_mode mode[8];
     uint32_t key, count, race_ratio;
+    int slim;
     double inv_rpm, inv_rate, scale, slow, fast;
     double slip, load, k_slip, k_load, traction;
     ps_contact_path contact[2];

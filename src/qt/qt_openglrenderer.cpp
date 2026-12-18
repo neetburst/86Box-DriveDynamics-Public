@@ -825,14 +825,15 @@ OpenGLRenderer::read_shader_config()
     }
 }
 
-OpenGLRenderer::OpenGLRenderer(QWidget *parent, monitor_t *monitor)
+OpenGLRenderer::OpenGLRenderer(QWidget *parent, monitor_t *monitor, bool auxiliary)
     : QWindow((QWindow*)nullptr)
-    , RendererCommon(monitor)
+    , RendererCommon(monitor, auxiliary)
     , renderTimer(new QTimer(this))
     , osdRenderTimer(new QTimer(this))
 {
     // Force a cleanup of ImGui OSD.
-    qt_osd_shutdown();
+    if (!auxiliary)
+        qt_osd_shutdown();
 
     connect(renderTimer, &QTimer::timeout, this, [this]() { this->render(); });
     connect(osdRenderTimer, &QTimer::timeout, this, [this]() {
@@ -844,12 +845,13 @@ OpenGLRenderer::OpenGLRenderer(QWidget *parent, monitor_t *monitor)
 
         was_osd_visible = qt_osd_is_visible();
     });
-    imagebufs[0] = std::unique_ptr<uint8_t>(new uint8_t[2048 * 2048 * 4]);
-    imagebufs[1] = std::unique_ptr<uint8_t>(new uint8_t[2048 * 2048 * 4]);
-
-    buf_usage = std::vector<std::atomic_flag>(2);
-    buf_usage[0].clear();
-    buf_usage[1].clear();
+    if (!auxiliary) {
+        imagebufs[0] = std::unique_ptr<uint8_t>(new uint8_t[2048 * 2048 * 4]);
+        imagebufs[1] = std::unique_ptr<uint8_t>(new uint8_t[2048 * 2048 * 4]);
+        buf_usage = std::vector<std::atomic_flag>(2);
+        buf_usage[0].clear();
+        buf_usage[1].clear();
+    }
 
     QSurfaceFormat format;
 
@@ -862,7 +864,7 @@ OpenGLRenderer::OpenGLRenderer(QWidget *parent, monitor_t *monitor)
 #endif
     format.setProfile(QSurfaceFormat::OpenGLContextProfile::CoreProfile);
     format.setRenderableType(QSurfaceFormat::OpenGL);
-    format.setSwapInterval(video_vsync ? 1 : 0);
+    format.setSwapInterval(!auxiliary && video_vsync ? 1 : 0);
     format.setAlphaBufferSize(0);
 
     setFormat(format);
@@ -932,15 +934,16 @@ OpenGLRenderer::initialize()
         glw.glEnable(GL_TEXTURE_2D);
 
         // renderTimer->start(75);
-        if (video_framerate != -1) {
+        if (!auxiliary && video_framerate != -1) {
             renderTimer->start(ceilf(1000.f / (float) video_framerate));
         }
 
-        osdRenderTimer->start(16);
+        if (!auxiliary)
+            osdRenderTimer->start(16);
 
         scene_texture.data            = NULL;
-        scene_texture.width           = 2048;
-        scene_texture.height          = 2048;
+        scene_texture.width           = auxiliary ? source.width() : 2048;
+        scene_texture.height          = auxiliary ? source.height() : 2048;
         scene_texture.internal_format = GL_RGBA8;
         scene_texture.format          = GL_RGBA;
         scene_texture.type            = GL_UNSIGNED_INT_8_8_8_8_REV;
@@ -969,7 +972,7 @@ OpenGLRenderer::initialize()
             else
                 break;
         }
-        active_shader = load_shaders(num_shaders, gl3_shader_file);
+        active_shader = load_shaders(auxiliary ? 0 : num_shaders, gl3_shader_file);
 
         create_scene_shader();
 
@@ -1152,7 +1155,8 @@ OpenGLRenderer::initialize()
         isFinalized   = true;
         isInitialized = true;
 
-        main_window->showMessage(MBX_ERROR, QString(), tr("Error initializing OpenGL.") + QStringLiteral("\n") + e.what() + QStringLiteral("\n") + tr("Falling back to software rendering."), false);
+        if (!auxiliary)
+            main_window->showMessage(MBX_ERROR, QString(), tr("Error initializing OpenGL.") + QStringLiteral("\n") + e.what() + QStringLiteral("\n") + tr("Falling back to software rendering."), false);
 
         emit errorInitializing();
     }
@@ -1179,7 +1183,8 @@ OpenGLRenderer::finalize()
     }
     active_shader = NULL;
 
-    qt_osd_shutdown();
+    if (!auxiliary)
+        qt_osd_shutdown();
 
     context->doneCurrent();
 
@@ -1189,13 +1194,12 @@ OpenGLRenderer::finalize()
 }
 
 
-void
-OpenGLRenderer::onBlit(int buf_idx, int x, int y, int w, int h)
+bool
+OpenGLRenderer::uploadFrame(const uint8_t *pixels, int pitch, const QRect &frame)
 {
-    if (notReady())
-        return;
-
-    context->makeCurrent(this);
+    if (notReady() || !context->makeCurrent(this))
+        return false;
+    const int w = frame.width(), h = frame.height();
 
     int draw_buffer = GL_NONE;
     glw.glGetIntegerv(GL_DRAW_BUFFER, &draw_buffer);
@@ -1208,16 +1212,13 @@ OpenGLRenderer::onBlit(int buf_idx, int x, int y, int w, int h)
         glw.glBindTexture(GL_TEXTURE_2D, 0);
     }
 
-    source.setRect(x, y, w, h);
-
     glw.glBindTexture(GL_TEXTURE_2D, scene_texture.id);
-    glw.glPixelStorei(GL_UNPACK_ROW_LENGTH, 2048);
-    glw.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, (GLenum) QOpenGLTexture::BGRA, (GLenum) QOpenGLTexture::UInt32_RGBA8_Rev, (const void *) ((uintptr_t) imagebufs[buf_idx].get() + (uintptr_t) (2048 * 4 * y + x * 4)));
+    glw.glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
+    glw.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, (GLenum) QOpenGLTexture::BGRA, (GLenum) QOpenGLTexture::UInt32_RGBA8_Rev, pixels);
     glw.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glw.glBindTexture(GL_TEXTURE_2D, 0);
 
-    buf_usage[buf_idx].clear();
-    source.setRect(x, y, w, h);
+    source = frame;
     this->pixelRatio = devicePixelRatio();
     onResize(this->width(), this->height());
 
@@ -1228,7 +1229,25 @@ OpenGLRenderer::onBlit(int buf_idx, int x, int y, int w, int h)
         destination.width(),
         destination.height());
 #endif
+    return true;
+}
 
+void
+OpenGLRenderer::presentViewport(const uint8_t *pixels, int pitch, const QRect &crop)
+{
+    if (isExposed() && uploadFrame(pixels + crop.y() * pitch + crop.x() * 4, pitch, QRect(QPoint(), crop.size())))
+        render();
+}
+
+void
+OpenGLRenderer::onBlit(int buf_idx, int x, int y, int w, int h)
+{
+    if (auxiliary || notReady())
+        return;
+    const bool uploaded = uploadFrame(imagebufs[buf_idx].get() + (2048 * y + x) * 4, 2048 * 4, QRect(x, y, w, h));
+    buf_usage[buf_idx].clear();
+    if (!uploaded)
+        return;
     if (video_framerate == -1)
         render();
 
@@ -1238,6 +1257,8 @@ std::vector<std::tuple<uint8_t *, std::atomic_flag *>>
 OpenGLRenderer::getBuffers()
 {
     std::vector<std::tuple<uint8_t *, std::atomic_flag *>> buffers;
+    if (auxiliary)
+        return buffers;
 
     buffers.push_back(std::make_tuple(imagebufs[0].get(), &buf_usage[0]));
     buffers.push_back(std::make_tuple(imagebufs[1].get(), &buf_usage[1]));
@@ -1432,7 +1453,7 @@ OpenGLRenderer::render_pass(struct render_data *data)
 bool
 OpenGLRenderer::event(QEvent *event)
 {
-    if (qt_osd_is_visible()) {
+    if (!auxiliary && qt_osd_is_visible()) {
         switch (event->type()) {
             case QEvent::MouseButtonPress:
             case QEvent::MouseMove:
@@ -1485,6 +1506,8 @@ OpenGLRenderer::destinationGLY() const
 QRect
 OpenGLRenderer::sceneRenderRect() const
 {
+    if (auxiliary)
+        return QRect(QPoint(), source.size());
     QRect rect;
 
     rect.setX(0);
@@ -1813,7 +1836,7 @@ OpenGLRenderer::render()
     /* Screenshots only cover the part of the image that is inside the window. */
     const QRect read_rect = QRect(window_rect.x, window_rect.y, window_rect.w, window_rect.h).intersected(QRect(QPoint(0, 0), output_size));
 
-    if (r_monitor->mon_screenshots) {
+    if (!auxiliary && r_monitor->mon_screenshots) {
         int  width = read_rect.width(), height = read_rect.height();
         char path[1024];
         char fn[256];
@@ -1844,7 +1867,7 @@ OpenGLRenderer::render()
         r_monitor->mon_screenshots--;
         free(rgb);
     }
-    if (r_monitor->mon_screenshots_clipboard) {
+    if (!auxiliary && r_monitor->mon_screenshots_clipboard) {
         int  width = read_rect.width(), height = read_rect.height();
 
         unsigned char *rgb = (unsigned char *) calloc(1, (size_t) width * height * 4);
@@ -1863,7 +1886,7 @@ OpenGLRenderer::render()
 
     /* Draw the OSD crisp on top of the shaded image, in the default
        framebuffer at full window resolution. */
-    if (qt_osd_needs_render()) {
+    if (!auxiliary && qt_osd_needs_render()) {
         glw.glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glw.glViewport(window_rect.x, window_rect.y, window_rect.w, window_rect.h);
         qt_osd_set_layout_scale_hint(osdLayoutScaleHint());

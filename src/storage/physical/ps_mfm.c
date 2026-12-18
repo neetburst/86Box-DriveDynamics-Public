@@ -2,6 +2,7 @@
  * Drive-local MFM electronics. Host address translation and data transfer
  * stay in 86Box. A ROM and the reduced controller use the same follower. */
 #include "ps_internal.h"
+#include "ps_cheetah.h"
 #include "mfm_fw.h"
 #include "mini_fw.h"
 #include <stdlib.h>
@@ -46,6 +47,10 @@ void ps_mfm_init(ps_drive *d)
 
 void ps_mfm_close(ps_drive *d)
 {
+    st225n_free(d->scsi.board);
+    d->scsi.board=NULL;
+    ps_cheetah_free(d->scsi.cheetah);
+    d->scsi.cheetah=NULL;
     if (d->mfm.seagate) mfm_fw_destroy(d->mfm.seagate);
     if (d->mfm.mini) mini_fw_destroy(d->mfm.mini);
     d->mfm.seagate=NULL;
@@ -55,6 +60,8 @@ void ps_mfm_close(ps_drive *d)
 /* Forecasting takes an independent copy of the processor and peripherals. */
 int ps_mfm_copy(ps_drive *dst,const ps_drive *src)
 {
+    if (src->scsi.board) return (dst->scsi.board=st225n_clone(src->scsi.board))!=NULL;
+    if (src->scsi.cheetah) return (dst->scsi.cheetah=ps_cheetah_clone(src->scsi.cheetah))!=NULL;
     if (src->mfm.seagate) return (dst->mfm.seagate=mfm_fw_clone(src->mfm.seagate))!=NULL;
     if (src->mfm.mini) return (dst->mfm.mini=mini_fw_clone(src->mfm.mini))!=NULL;
     return 1;

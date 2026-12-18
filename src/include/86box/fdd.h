@@ -364,6 +364,7 @@ typedef struct fdd_drive_t {
 } fdd_drive_t;
 
 extern fdd_drive_t drives[FDD_NUM];
+extern int fdd_disk_changed(const fdd_drive_t *drv);
 
 /* Merge the handlers a format provides into the drive's table;
    NULL members leave the existing entry alone. */

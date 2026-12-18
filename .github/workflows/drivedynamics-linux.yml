@@ -34,7 +34,7 @@ jobs:
           test -s "$RUNNER_TEMP/butterfly.wav"
       - name: Check media persistence, read channel and controller timing
         run: |
-          ctest --test-dir engine --output-on-failure -R '^(hdd_86h|sector_codec|controller_tracks|checkpoint|clocks|image_roundtrip)$' --no-tests=error
+          ctest --test-dir engine --output-on-failure -R '^(hdd_86h|sector_codec|controller_tracks|checkpoint|clocks|image_roundtrip|scsi_mechanics|c166_cpu|media_loading|floppy_flux|86o|optical_channel|optical_media|optical_signal|cd_stream|dvd_stream|leadin)$' --no-tests=error
       - name: Fetch the verified firmware revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -46,12 +46,14 @@ jobs:
         run: |
           (cd firmware && sha256sum --check SHA256SUMS)
           engine/ps_clock_test firmware/hdd/st506
-      - name: Test IDE cached reads while the actuator is moving
+      - name: Test IDE cached reads, optical media and audio routing
         run: |
           cmake -S . -B build --preset regular -DQT=ON -DUSE_QT6=ON -DSDL2=ON \
             -DPHYSICAL_STORAGE=ON -DBUILD_TESTING=ON -DDISCORD=OFF
-          cmake --build build --parallel 4 --target pcmcia_cf_tests
+          cmake --build build --parallel 4 --target pcmcia_cf_tests cdrom_media_tests midi_handler_tests sound_backend_tests sound_source_route_tests
           ctest --test-dir build/tests/pcmcia -R '^Pcmcia\.cf$' --no-tests=error --output-on-failure
+          ctest --test-dir build/tests/cdrom -R '^(DriveTableTest|MediaTest)\.' --no-tests=error --output-on-failure
+          ctest --test-dir build/tests/sound -R '^(midi_handlers|sound_backend|Sound\.SourceRoutes)$' --no-tests=error --output-on-failure
       - name: Build and install the Qt 6 emulator
         run: |
           cmake -S . -B build -DBUILD_TESTING=OFF

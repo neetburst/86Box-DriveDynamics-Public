@@ -116,6 +116,7 @@ public:
         None = -1
     };
     void switchRenderer(Renderer renderer);
+    Renderer activeRenderer() const { return readyRenderer; }
 
     /* Does current renderer implement options dialog */
     bool hasOptions() const { return rendererWindow ? rendererWindow->hasOptions() : false; }
@@ -151,6 +152,7 @@ public:
 signals:
     void blitToRenderer(int buf_idx, int x, int y, int w, int h);
     void rendererChanged();
+    void rendererSwitching();
 
 public slots:
     void blit(int x, int y, int w, int h);
@@ -188,6 +190,9 @@ private:
     std::atomic_bool rendererTakesScreenshots;
     std::atomic_bool switchInProgress { false };
     unsigned rendererGeneration = 0;
+    Renderer readyRenderer = Renderer::None;
+    Renderer requestedRenderer = Renderer::None;
+    bool rendererDeletionPending = false;
 
     char auto_mouse_type[16];
 };

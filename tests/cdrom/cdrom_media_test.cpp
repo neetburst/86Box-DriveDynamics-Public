@@ -18,6 +18,11 @@ extern "C" {
 #include <86box/cdrom.h>
 #include <86box/scsi_cdrom.h>
 #include <86box/scsi_pd.h>
+#ifdef PHYSICAL_STORAGE
+#include <86box/timer.h>
+#include <86box/storage_physics.h>
+#include "../../src/cdrom/cdrom_tray.h"
+#endif
 }
 
 namespace {
@@ -560,6 +565,130 @@ TEST_F(MediaTest, ReadDvdStructureWithShortAllocation)
     EXPECT_EQ((dev->buffer[0] << 8) | dev->buffer[1], 2048 + 2);
     EXPECT_EQ(dev->buffer[4], 0x01); /* DVD-ROM, part version 1. */
 }
+#ifdef PHYSICAL_STORAGE
+/* Test the shared ATAPI/SCSI command handler against a controllable mechanical
+   clock. The mocked delay deliberately exceeds the timer's single-period cap. */
+static pc_timer_t *trayTimer;
+static double trayTime, ideDelay;
+static int trayTarget, trayLoad, spindleStarts;
+static cdrom_ops_t *trayImage;
+
+static void
+finishStroke()
+{
+    auto *timer = trayTimer;
+    ASSERT_NE(timer, nullptr);
+    trayTimer = nullptr;
+    trayTime = 0;
+    timer->callback(timer->priv);
+}
+
+TEST_F(MediaTest, AtapiTrayTiming)
+{
+    attach("86dvd");
+    insert(kDvd);
+    trayImage = &ops;
+    std::strcpy(drv->image_path, "first.iso");
+    ASSERT_EQ(drv->cd_status, CD_STATUS_DVD);
+    ASSERT_EQ(trayTimer, nullptr);
+    dev->unit_attention = 0;
+    drv->bus_type = CDROM_BUS_ATAPI;
+    auto command = [&](uint8_t opcode, uint8_t flags, uint8_t action) {
+        const uint8_t cdb[12] = { opcode, flags, 0, 0, action, 0, 0, 0, 8 };
+        scsi_devices[0][0].command(reinterpret_cast<scsi_common_t *>(dev), cdb);
+    };
+
+    command(0x1b, 0, 2); // non-immediate eject
+    EXPECT_EQ(trayTarget, 1);
+    EXPECT_EQ(trayLoad, 1);
+    EXPECT_EQ(ideDelay, 1460000.0);
+    EXPECT_EQ(drv->image_path[0], 0);
+    EXPECT_STREQ(drv->prev_image_path, "first.iso");
+    command(0, 0, 0);
+    EXPECT_EQ(dev->packet_status, PHASE_ERROR);
+    EXPECT_EQ(dev->sense[12], ASC_NOT_READY);
+    EXPECT_EQ(dev->sense[13], ASCQ_UNIT_IN_PROCESS_OF_BECOMING_READY);
+    finishStroke();
+    command(0, 0, 0);
+    EXPECT_EQ(dev->sense[12], ASC_MEDIUM_NOT_PRESENT);
+    EXPECT_EQ(dev->sense[13], 2);
+    command(0x4a, 1, 1 << GESN_MEDIA);
+    ASSERT_NE(dev->buffer, nullptr);
+    EXPECT_EQ(dev->buffer[1], 6);
+    EXPECT_EQ(dev->buffer[4], MEC_MEDIA_REMOVAL);
+    EXPECT_EQ(dev->buffer[5], 1); // open, no disc
+
+    const int starts = spindleStarts;
+    command(0x1b, 1, 3); // IMMED close while empty
+    EXPECT_EQ(trayTarget, 0);
+    EXPECT_EQ(ideDelay, 0.0);
+    EXPECT_STREQ(drv->image_path, "first.iso");
+    EXPECT_EQ(drv->cd_status, CD_STATUS_EMPTY);
+    command(0x28, 0, 0); // READ(10) before the clamp lands
+    EXPECT_EQ(dev->packet_status, PHASE_ERROR);
+    EXPECT_EQ(dev->sense[12], ASC_NOT_READY);
+    EXPECT_EQ(spindleStarts, starts);
+    // A speed change may wake the timer before the simulated deadline.
+    ASSERT_NE(trayTimer, nullptr);
+    trayTime = 5000;
+    trayTimer->callback(trayTimer->priv);
+    EXPECT_EQ(drv->cd_status, CD_STATUS_EMPTY);
+    finishStroke();
+    EXPECT_EQ(drv->cd_status, CD_STATUS_DVD);
+    EXPECT_EQ(spindleStarts, starts + 1);
+    command(0x4a, 1, 1 << GESN_MEDIA);
+    EXPECT_EQ(dev->buffer[4], MEC_NEW_MEDIA);
+    EXPECT_EQ(dev->buffer[5], 2); // closed, disc present
+    command(0, 0, 0);
+    EXPECT_EQ(dev->packet_status, PHASE_ERROR);
+    command(0x03, 0, 18); // REQUEST SENSE reports UNIT ATTENTION once
+    ASSERT_NE(dev->buffer, nullptr);
+    EXPECT_EQ(dev->buffer[2], SENSE_UNIT_ATTENTION);
+    EXPECT_EQ(dev->buffer[12], ASC_MEDIUM_MAY_HAVE_CHANGED);
+    command(0, 0, 0);
+    EXPECT_EQ(dev->packet_status, PHASE_COMPLETE);
+
+    command(0x1e, 0, 1); // PREVENT REMOVAL
+    command(0x1b, 1, 2);
+    EXPECT_EQ(dev->packet_status, PHASE_ERROR);
+    EXPECT_EQ(trayTimer, nullptr);
+    EXPECT_STREQ(drv->image_path, "first.iso");
+    drv->bus_type = CDROM_BUS_SCSI;
+    trayImage = nullptr;
+}
+
+TEST_F(MediaTest, ScsiSwapAndEmptyTray)
+{
+    attach("86dvd");
+    insert(kCd);
+    trayImage = &ops;
+    // Power-on loads an existing image with skip_insert == 0.
+    ASSERT_EQ(cdrom_load(drv, "disc1.iso", 0), 0);
+    EXPECT_EQ(trayTimer, nullptr);
+    EXPECT_NE(drv->cd_status, CD_STATUS_EMPTY);
+    cdrom_mount(0, "disc2.iso", 0, nullptr);
+    EXPECT_EQ(trayLoad, 2);
+    EXPECT_EQ(drv->cd_status, CD_STATUS_EMPTY);
+    EXPECT_STREQ(drv->image_path, "disc2.iso");
+    cdrom_eject(0); // a new action supersedes the pending insert
+    finishStroke();
+    EXPECT_TRUE(cdrom_tray_open(0));
+    EXPECT_EQ(drv->cd_status, CD_STATUS_EMPTY);
+    EXPECT_STREQ(drv->prev_image_path, "disc2.iso");
+    drv->prev_image_path[0] = 0;
+    cdrom_reload(0);
+    EXPECT_EQ(trayLoad, 0);
+    finishStroke();
+    EXPECT_FALSE(cdrom_tray_open(0));
+    EXPECT_EQ(drv->cd_status, CD_STATUS_EMPTY);
+    cdrom_mount(0, "disc3.iso", 0, nullptr);
+    EXPECT_EQ(trayLoad, 1);
+    EXPECT_NE(trayTimer, nullptr);
+    cdrom_close();
+    EXPECT_EQ(trayTimer, nullptr);
+    trayImage = nullptr;
+}
+#endif
 } // namespace
 
 /* What the CD-ROM and SCSI code needs from the rest of the emulator. */
@@ -585,8 +714,48 @@ void *ide_get_drive(int) { return nullptr; }
 int ide_lpt_channel(int) { return 0; }
 void ide_padstr(char *, const char *, int) {}
 void ide_padstr8(uint8_t *, int, const char *) {}
+#ifdef PHYSICAL_STORAGE
+void ide_set_callback(void *, double delay) { ideDelay = delay; }
+void *image_open(void *drive, const char *)
+{
+    static_cast<cdrom_t *>(drive)->ops = trayImage;
+    return trayImage;
+}
+void timer_add(pc_timer_t *t, void (*callback)(void *), void *priv, int)
+{
+    t->callback = callback;
+    t->priv = priv;
+}
+void timer_stop(pc_timer_t *t)
+{
+    if (t == trayTimer)
+        trayTimer = nullptr;
+}
+void timer_on_auto(pc_timer_t *t, double delay)
+{
+    trayTimer = t;
+    EXPECT_EQ(delay, trayTime);
+}
+double storage_physics_optical_tray(unsigned, int open, int loaded, int, int)
+{
+    trayTarget = open;
+    trayLoad = loaded;
+    trayTime = open ? 1460000.0 : 1210000.0;
+    return trayTime;
+}
+double storage_physics_optical_tray_remaining(unsigned) { return trayTime; }
+void storage_physics_optical(unsigned, int, uint32_t, uint32_t, unsigned gate, int)
+{
+    if (gate == 0)
+        ++spindleStarts;
+}
+void storage_physics_eject(unsigned) {}
+int storage_physics_optical_busy(unsigned) { return 0; }
+double storage_physics_optical_wait(unsigned) { return 0; }
+#else
 void ide_set_callback(void *, double) {}
 void *image_open(void *, const char *) { return nullptr; }
+#endif
 void *wimage_open(void *, const char *, int) { return nullptr; }
 void log_close(void *) {}
 void log_fatal(void *, const char *, ...) { std::abort(); }

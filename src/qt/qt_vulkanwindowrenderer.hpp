@@ -44,7 +44,8 @@ public:
 class VulkanWindowRenderer : public QWindow, public RendererCommon {
     Q_OBJECT
 public:
-    VulkanWindowRenderer(QWidget *parent, monitor_t *monitor);
+    VulkanWindowRenderer(QWidget *parent, monitor_t *monitor, bool auxiliary = false);
+    void presentViewport(const uint8_t *pixels, int pitch, const QRect &crop);
     ~VulkanWindowRenderer();
     void finalize() override final;
 
@@ -94,6 +95,7 @@ private:
     VkSurfaceKHR window_surface = nullptr;
     VkPhysicalDevice phys_device = nullptr;
     VkDevice logi_device = nullptr;
+    bool deviceRetained = false;
     VkSwapchainKHR dev_swapchain = nullptr;
     bool swapchainComplete = false;
     VkCommandPool commandPool = nullptr;
@@ -127,7 +129,7 @@ private:
 
     int cur_video_filter_method = -1;
 
-    QVulkanDeviceFunctions* m_devFuncs;
+    QVulkanDeviceFunctions* m_devFuncs = nullptr;
 
     void updateOptions();
 
@@ -135,8 +137,8 @@ private:
     QTimer *osdRenderTimer = nullptr;
     bool was_osd_visible = false;
 
-    VmaAllocator allocator;
-    VmaAllocation img_allocation;
+    VmaAllocator allocator = nullptr;
+    VmaAllocation img_allocation = nullptr;
 
     PFN_vkGetPhysicalDeviceFeatures2KHR fn_vkGetPhysicalDeviceFeatures2KHR = nullptr;
 

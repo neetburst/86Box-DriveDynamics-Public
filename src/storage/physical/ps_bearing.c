@@ -28,6 +28,13 @@ static const race_fit family[PS_KIND_COUNT] = {
     {{  313,  583,  965, 1520, 1970, 2870 }, { .5, .8, .8, .7, .5, .3 },1389, .0029, .34 }
 };
 
+/* Slim optical recording. The 4.4 and 5.4 kHz bands broaden under
+ * acceleration. The lower 1.29 kHz band persists in cruise. The
+ * equivalent order reference is estimated, not a measured tach. */
+static const race_fit slim_optical = {
+    {1290,4430,5410,2180,3010,6710}, {1,.72,.69,.68,.44,.57},3600,.0027,.13
+};
+
 /* MiniScribe idle uses the quiet 8.5-12.7 s segment. */
 static const race_fit mini = {
     {2084,316.1,644.4,2037,2318,3035.7}, {1,.77,.71,.64,.53,.42},3600,.0056,.65
@@ -184,7 +191,9 @@ ps_bearing_init(ps_bearing *b, const ps_config *c)
     /* Repeated 32.38 Hz spacing at 3211 rpm. Treat this as a fitted
      * relative race/cage speed, not an identification of the bearing. */
     if (f==&st3120) b->race_ratio=(uint32_t)(32.38*60/f->rpm*65536+.5);
-    b->inv_rpm = 1 / c->nominal_rpm;
+    b->slim=name && (!strcmp(name,"cd-slim") || !strcmp(name,"dvd-slim"));
+    if(b->slim) f=&slim_optical;
+    b->inv_rpm = 1 / (b->slim ? f->rpm : c->nominal_rpm);
     b->inv_rate = 1.0 / c->sample_rate;
     b->k_slip = 1 - exp(-b->inv_rate / .062);
     b->k_load = 1 - exp(-b->inv_rate / .007);
@@ -278,7 +287,7 @@ ps_bearing_tick(ps_bearing *b, const ps_config *c, const ps_state *s)
     /* Rolling elements must also accelerate with the shaft. Approximate
      * the added tangential contact excitation from net torque, averaged
      * before rectification so the PWM carrier cannot become noise. */
-    if (c->kind == PS_HDD || c->kind == PS_ST506) {
+    if (c->kind == PS_HDD || c->kind == PS_ST506 || b->slim) {
         const double effort = s->acceleration*c->inertia/(c->torque_constant*c->max_current);
         b->traction += b->k_load * (effort - b->traction);
     }
@@ -321,7 +330,13 @@ ps_bearing_tick(ps_bearing *b, const ps_config *c, const ps_state *s)
         m->variation=m->memory*m->variation+m->scatter*grain(key^((i+1)*UINT32_C(0xb3624b55)));
         const double load=1+m->variation;
         const double local=pressure*(load<.10 ? .10 : load>2.1 ? 2.1 : load);
-        double drive = local * (m->tonal * tone + m->diffuse * rough * scatter);
+        /* Tangential force at the hub also flexes the thin cover.
+         * The load contribution to power rolls off as contact dwell
+         * shortens. The speed factor is applied once at the output. */
+        double extra=0;
+        if(b->slim && (i==1 || i==2 || i==5))
+            extra=4.2*traction*traction/(speed+.08);
+        double drive = local * (m->tonal * tone + m->diffuse * rough * (scatter+extra));
         double x = m->re * m->x - m->im * m->y + drive;
         m->y = m->im * m->x + m->re * m->y;
         m->x = x;
@@ -329,5 +344,8 @@ ps_bearing_tick(ps_bearing *b, const ps_config *c, const ps_state *s)
          * structural peaks, including the unpowered coast. */
         out += m->amplitude * (.86 * x + .24 * local * tone);
     }
-    return out * b->scale * speed * (1 + .38 * damage);
+    /* A finite shoe averages the shorter wavelengths of the moving
+     * surface. Estimate the first roll-off around 2400 rpm. */
+    const double velocity=b->slim ? speed/sqrt(1+2.25*speed*speed) : speed;
+    return out * b->scale * velocity * (1 + .38 * damage);
 }

@@ -39,6 +39,17 @@ typedef struct ps_read_request {
     double step_us, timeout_s;
 } ps_read_request;
 typedef struct ps_drive ps_drive;
+/* Mechanical media changes. Empty close is optical-only. The drive
+ * starts seated for compatibility with images mounted before power-on. */
+enum ps_load_action { PS_EJECT, PS_INSERT, PS_CLOSE_EMPTY, PS_EXCHANGE };
+typedef struct ps_load_state {
+    double position, velocity, current, clamp, shutter, force;
+    uint32_t closed, media, moving, braking, stalled;
+} ps_load_state;
+PS_API int ps_load_initial(ps_drive *drive,int closed,int media);
+PS_API int ps_load_command(ps_drive *drive,unsigned action);
+PS_API int ps_get_load(const ps_drive *drive,ps_load_state *state);
+PS_API double ps_load_remaining_us(const ps_drive *drive);
 typedef struct ps_config {
     uint32_t kind, sample_rate, seed, fidelity;
     double nominal_rpm, inertia, voltage; /* kg m^2, V */
@@ -52,6 +63,27 @@ typedef struct ps_config {
     double ball_ratio, contact_angle; /* diameter / pitch diameter, radians */
     double wind_gain; /* 0..4, airflow radiation only */
 } ps_config;
+/* Automatic SCSI mechanisms. Start/stop with ps_access as for other HDDs.
+ * The ST225N accepts the original boot ROM and marker-7 service track.
+ * Supported 18LP drives accept the complete B227 load file with NULL,0
+ * as the second image, or the extracted main and auxiliary payloads. */
+enum ps_scsi_firmware { PS_SCSI_MODEL, PS_SCSI_8051, PS_SCSI_C166 };
+enum ps_scsi_signal {
+    PS_SCSI_MOTOR=1, PS_SCSI_POSITION=2, PS_SCSI_DRIVE_READY=4, PS_SCSI_HOST_SEEK=8
+};
+enum ps_scsi_phase { PS_SCSI_STOPPED, PS_SCSI_SPINUP, PS_SCSI_CALIBRATE, PS_SCSI_READY };
+typedef struct ps_scsi_state {
+    uint32_t phase, firmware, pc, pulses, overlay, fault;
+    uint64_t cycles;
+} ps_scsi_state;
+PS_API ps_drive *ps_scsi_create(ps_config *config, const char *preset);
+PS_API const char *ps_scsi_load_file(const ps_drive *drive, uint32_t *size);
+PS_API uint32_t ps_scsi_signals(const ps_drive *drive);
+/* B227 host dispatch, high word A030, low word A032. Zero before dispatch. */
+PS_API uint32_t ps_scsi_last_seek(const ps_drive *drive);
+PS_API int ps_scsi_load(ps_drive *drive, const uint8_t *rom, uint32_t size,
+                        const uint8_t *overlay, uint32_t bytes);
+PS_API int ps_get_scsi(const ps_drive *drive, ps_scsi_state *state);
 typedef struct ps_state {
     double phase, rpm, target_rpm; /* turns [0,1), revolutions/min */
     double current, bus_voltage, duty, torque, load_torque, acceleration;
@@ -77,6 +109,10 @@ typedef struct ps_optical_state {
 PS_API int ps_get_optical(const ps_drive *drive, ps_optical_state *state);
 /* Select a nominal linear transfer multiplier for subsequent ps_access calls. */
 PS_API int ps_optical_speed(ps_drive *drive, double multiple);
+/* Number of track points in a newly mounted CD's lead-in. */
+PS_API int ps_optical_toc(ps_drive *drive, unsigned tracks);
+/* Complete lead-in blocks received since the last loss of lock. */
+PS_API unsigned ps_optical_leadin_progress(const ps_drive *drive);
 typedef struct ps_command {
     double rpm, radius_mm;           /* zero rpm means motor off */
     uint32_t gate, faults;
@@ -103,6 +139,10 @@ PS_API int ps_set_travel(ps_drive *drive, uint32_t cylinders, double adjacent_us
 /* Forecast the first tracking lock without changing the live drive.
  * Returns microseconds or -1 on invalid input or failure to lock. */
 PS_API double ps_seek_time_us(const ps_drive *drive, double position, uint32_t gate);
+/* 18LP nonsequential I/O, including the angular wait and one sector.
+ * Returns -1 for other drives or when the mechanism is unavailable. */
+PS_API double ps_scsi_sector_us(const ps_drive *drive,double position,uint32_t gate,
+                               uint32_t sector,uint32_t sectors_per_track);
 PS_API int ps_get_state(const ps_drive *drive, ps_state *state);
 /* Nanoseconds since reset, rounded down. ps_advance_ns accepts ST-506
  * family drives. It advances the same timeline as ps_render and discards

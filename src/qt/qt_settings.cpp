@@ -51,6 +51,7 @@ extern "C" {
 #include <86box/usb.h>
 #include <86box/thread.h>
 #include <86box/network.h>
+#include <86box/machine.h>
 }
 
 #include <QStackedWidget>
@@ -62,6 +63,11 @@ extern "C" {
 
 #include "qt_settingsmachine.hpp"
 #include "qt_settingsdisplay.hpp"
+#include "qt_settingsinputrouting.hpp"
+
+extern "C" {
+#include <86box/input_routing.h>
+}
 #include "qt_settingsinput.hpp"
 #include "qt_settingssound.hpp"
 #include "qt_settingsnetwork.hpp"
@@ -82,17 +88,23 @@ extern "C" {
 #include <QComboBox>
 #include <QMessageBox>
 #include <QCheckBox>
+#include <QGroupBox>
+#include <QSplitter>
 #include <QStyle>
 #include <QTabWidget>
+#include <QLabel>
+#include <QVBoxLayout>
 
 #include <dirent.h>
 #include <unistd.h>
+#include <utility>
 
 extern MainWindow *main_window;
 
 static const QVector<PagedDialog::Page> settingsPages = {
     { "Machine",                 "machine"                 },
     { "Display",                 "display"                 },
+    { "Routing",                 "routing"                 },
     { "Input devices",           "input_devices"           },
     { "Sound",                   "sound"                   },
     { "Network",                 "network"                 },
@@ -119,6 +131,13 @@ Settings::Settings(QWidget *parent)
        every device list of every page. */
     machine            = new SettingsMachine(this);
     display            = nullptr;
+    routingTabs        = nullptr;
+    videoRouting       = nullptr;
+    videoOutputRouting = nullptr;
+    audioRouting       = nullptr;
+    audioOutputRouting = nullptr;
+    midiRouting        = nullptr;
+    midiOutputRouting  = nullptr;
     input              = nullptr;
     sound              = nullptr;
     network            = nullptr;
@@ -181,6 +200,81 @@ Settings::ensurePage(int index)
                 if (machineId != ::machine)
                     display->onCurrentMachineChanged(machineId); /* and Input with it */
             }
+            break;
+
+        case PAGE_ROUTING:
+            ensurePage(PAGE_DISPLAY);
+            ensurePage(PAGE_SOUND);
+            if (!routingTabs) {
+                routingTabs = new QTabWidget(this);
+                routingTabs->setObjectName("routingTypes");
+                videoRouting = new SettingsInputRouting(INPUT_ROUTE_VIDEO, routingTabs);
+                videoOutputRouting = new SettingsInputRouting(InputGraph::VideoPlayback, routingTabs);
+                audioRouting = new SettingsInputRouting(INPUT_ROUTE_AUDIO, routingTabs);
+                audioOutputRouting = new SettingsInputRouting(InputGraph::AudioPlayback, routingTabs);
+                midiRouting = new SettingsInputRouting(INPUT_ROUTE_MIDI, routingTabs);
+                midiOutputRouting = new SettingsInputRouting(InputGraph::MidiPlayback, routingTabs);
+                for (auto *page : { audioRouting, audioOutputRouting, midiRouting, midiOutputRouting })
+                    page->setSoundSettings(sound);
+                audioRouting->setVideoPreviewSource(videoRouting);
+                for (auto *page : { videoRouting, videoOutputRouting })
+                    connect(page, &SettingsInputRouting::displaySettingsRequested, this, [this] { showPage(PAGE_DISPLAY); });
+                connect(videoOutputRouting, &SettingsInputRouting::nonPrimaryMonitorsChanged, this, [](bool visible) {
+                    if (main_window && !settings_only)
+                        main_window->setNonPrimaryMonitorsVisible(visible);
+                    else
+                        show_second_monitors = visible;
+                });
+                connect(videoOutputRouting, &SettingsInputRouting::videoOutputRoutesChanged, this, [] {
+                    if (main_window && !settings_only)
+                        main_window->applyVideoOutputRoutes();
+                });
+                const auto addRoutingType = [this](const QString &type, SettingsInputRouting *inputPane,
+                                                   SettingsInputRouting *outputPane) {
+                    auto *split = new QSplitter(Qt::Vertical, routingTabs);
+                    for (const auto &pane : { std::make_pair(tr("Input"), inputPane), std::make_pair(tr("Output"), outputPane) }) {
+                        auto *group = new QGroupBox(pane.first);
+                        auto *layout = new QVBoxLayout(group);
+                        layout->setContentsMargins(6, 5, 6, 6);
+                        layout->addWidget(pane.second);
+                        split->addWidget(group);
+                    }
+                    split->setChildrenCollapsible(false);
+                    split->setStretchFactor(0, 1);
+                    split->setStretchFactor(1, 1);
+                    routingTabs->addTab(split, type);
+                };
+                addRoutingType(tr("Video"), videoRouting, videoOutputRouting);
+                addRoutingType(tr("Audio"), audioRouting, audioOutputRouting);
+                addRoutingType(tr("MIDI"), midiRouting, midiOutputRouting);
+                for (auto *page : { audioRouting, midiRouting }) {
+                    connect(page, &SettingsInputRouting::soundCardsChanged, this, [this, page] {
+                        if (page == audioRouting)
+                            midiRouting->setEndpoints(sound->inputEndpoints(false));
+                        else
+                            audioRouting->setEndpoints(sound->inputEndpoints(true));
+                        audioOutputRouting->refreshSoundOutput();
+                    });
+                    connect(page, &SettingsInputRouting::sourceSettingsRequested,
+                            this, [this] { showPage(PAGE_SOUND); });
+                }
+                /* Migrate endpoints before rebinding slots to any edits made before opening Routing. */
+                if (*input_route_graph(INPUT_ROUTE_VIDEO))
+                    videoRouting->setVideoEndpoints(display->videoInputEndpoints(true),
+                                                    machine_has_bus(::machine, MACHINE_BUS_PCI) != 0);
+                if (*input_route_graph(INPUT_ROUTE_AUDIO))
+                    audioRouting->setEndpoints(sound->inputEndpoints(true, true));
+                if (*input_route_graph(INPUT_ROUTE_MIDI))
+                    midiRouting->setEndpoints(sound->inputEndpoints(false, true));
+                placePage(PAGE_ROUTING, routingTabs);
+            }
+            videoRouting->setVideoEndpoints(display->videoInputEndpoints(),
+                                            machine_has_bus(machineId, MACHINE_BUS_PCI) != 0);
+            audioRouting->setEndpoints(sound->inputEndpoints(true));
+            midiRouting->setEndpoints(sound->inputEndpoints(false));
+            audioOutputRouting->refreshSoundOutput();
+            midiOutputRouting->refreshSoundOutput();
+            videoOutputRouting->setDisplayOutputCards(display->displayCardName(0), display->displayCardName(1));
             break;
 
         case PAGE_SOUND:
@@ -441,7 +535,15 @@ Settings::save(int soft)
     machine->save(soft);
     display->save(soft);
     input->save(soft);
+    const bool reopenInput = soft && (sound->inputChanged() || audioRouting->audioRoutesChanged());
     sound->save(soft);
+    videoRouting->save(soft);
+    audioRouting->save(soft);
+    audioOutputRouting->save(soft);
+    if (reopenInput)
+        sound_reopen_input();
+    midiRouting->save(soft);
+    videoOutputRouting->save(soft);
     network->save(soft);
     ports->save(soft);
     storageControllers->save(soft);
@@ -483,6 +585,11 @@ Settings::accept()
     changed |= display->changed();
     changed |= input->changed();
     changed |= sound->changed();
+    changed |= videoRouting->changed();
+    changed |= audioRouting->changed();
+    changed |= audioOutputRouting->changed();
+    changed |= midiRouting->changed();
+    changed |= videoOutputRouting->changed();
     changed |= network->changed();
     changed |= ports->changed();
     changed |= storageControllers->changed();
@@ -511,15 +618,15 @@ Settings::accept()
         save(1);
         config_changed = 2;
         main_window->emitVmmSignal();
-        const bool videoInputOnly = changed == SETTINGS_VIDEO_INPUT_CHANGED;
-        if (!videoInputOnly) {
+        const bool routingOnly = changed == SETTINGS_ROUTING_CHANGED;
+        if (!routingOnly) {
             lpt_devices_reset();
             serial_devices_reset();
             midi_config_changed();
             video_copy = (video_grayscale || invert_display) ? video_transform_copy : memcpy;
         }
         config_save();
-        if (!videoInputOnly) {
+        if (!routingOnly) {
             reset_screen_size();
             device_force_redraw();
             video_monitor_for_each([](monitor_t *monitor, void *) { video_force_resize_set_monitor(1, monitor); }, nullptr);

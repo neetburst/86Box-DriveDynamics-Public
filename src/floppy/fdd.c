@@ -99,6 +99,28 @@ static bios_boot_status_t bios_boot_status = BIOS_BOOT_POST;
 
 fdd_drive_t drives[FDD_NUM];
 
+#ifdef PHYSICAL_STORAGE
+/* Keep the selected image open across a live insertion. The UI sees its
+   path immediately, but the controller has no format callbacks until the
+   disk is seated. A swap can have both sensor transitions outstanding. */
+static struct {
+    pc_timer_t   eject_timer, insert_timer;
+    fdd_format_t format;
+    int          ejecting, inserting, loaded_track;
+} transport[FDD_NUM];
+#endif
+
+int
+fdd_disk_changed(const fdd_drive_t *drv)
+{
+#ifdef PHYSICAL_STORAGE
+    /* Unclamping drops READY and INDEX before the disk clears the sensor. */
+    if (transport[drv->id].ejecting)
+        return drv->changed;
+#endif
+    return drv->changed || drv->empty;
+}
+
 static void
 fdd_ready_spinup_complete(void *priv)
 {
@@ -918,17 +940,94 @@ fdd_get_densel(void *priv)
 static __inline uint64_t fdd_byteperiod(void *priv);
 
 static void
-fdd_media_inserted(fdd_drive_t *drv)
+fdd_seat_media(fdd_drive_t *drv, int seek)
 {
     drv->empty = 0;
     fdd_ready_start_spinup(drv);
-    fdd_forced_seek(drv, 0);
+    if (seek)
+        fdd_forced_seek(drv, 0);
     drv->changed = 1;
     /* A drive with its motor already running may have no poll timer. */
     if (drv->motoron)
         timer_set_delay_u64(&drv->poll_time, fdd_byteperiod(drv));
+}
+
+static void
+fdd_media_inserted(fdd_drive_t *drv)
+{
+    fdd_seat_media(drv, 1);
     ui_sb_update_icon_wp(SB_FLOPPY | drv->id, drv->writeprot);
 }
+
+#ifdef PHYSICAL_STORAGE
+static void
+fdd_eject_complete(void *priv)
+{
+    fdd_drive_t *drv = priv;
+    transport[drv->id].ejecting = 0;
+    drv->changed = 1;
+}
+
+static void
+fdd_insert_complete(void *priv)
+{
+    fdd_drive_t *drv = priv;
+    const unsigned id = drv->id;
+    if (!transport[id].inserting)
+        return;
+    transport[id].inserting = 0;
+    drv->fmt = transport[id].format;
+    /* The carriage and motor may have moved during loading. */
+    fdd_seat_media(drv, drv->track != transport[id].loaded_track);
+}
+
+static int
+fdd_transport_timer(fdd_drive_t *drv, int insert, int rpm)
+{
+    const unsigned id = drv->id;
+    pc_timer_t *timer = insert ? &transport[id].insert_timer : &transport[id].eject_timer;
+    const uint32_t us = storage_physics_fdd_media(id, fdd_is_525(drv),
+                                                 drive_types[drv->type].max_track,
+                                                 drv->motoron, rpm, drv->track, insert);
+    timer_stop(timer);
+    if (!us)
+        return 0;
+    timer_add(timer, insert ? fdd_insert_complete : fdd_eject_complete, drv, 0);
+    timer_on_auto(timer, us);
+    return timer_is_enabled(timer);
+}
+
+/* Called only by live media operations, under runctl_sync_pause(). The
+   engine includes the remainder of an eject in the next insert deadline.
+   Startup loads and physical host devices bypass the simulated transport. */
+static int
+fdd_image_rpm(fdd_drive_t *drv)
+{
+    return drv->type && drv->image_path[0] && !fdd_tape_present(drv) &&
+           !strstr(drv->image_path, "ioctl://") ? fdd_getrpm(drv) : 0;
+}
+
+static void
+fdd_transport_change(fdd_drive_t *drv, int old_rpm, int old_changed)
+{
+    const unsigned id = drv->id;
+    if (old_rpm)
+        transport[id].ejecting = fdd_transport_timer(drv, 0, old_rpm);
+
+    if (!drv->empty) {
+        const int rpm = fdd_image_rpm(drv);
+        if (rpm && fdd_transport_timer(drv, 1, rpm)) {
+            transport[id].format = drv->fmt;
+            transport[id].loaded_track = drv->track;
+            transport[id].inserting = 1;
+            fdd_format_clear(drv);
+            drv->empty = 1;
+            drv->changed = old_changed;
+            fdd_ready_cancel(drv);
+        }
+    }
+}
+#endif
 
 /* Mounts a folder or an archive as a FAT12 disk in the drive's own format, built in memory.
    Writes go to that copy and are lost when it is ejected. */
@@ -1082,6 +1181,15 @@ fdd_load(void *priv, char *fn)
                 loaders[c].load(drv, drv->image_path + offs);
                 if (!drv->image_path[0])
                     goto load_failed;
+#ifdef PHYSICAL_STORAGE
+                /* Only transition-native formats. A sector image using
+                 * the same FDC decoder is still an ideal sector source. */
+                if (loaders[c].load == d86f_load || loaders[c].load == pfi_load ||
+                    loaders[c].load == scp_load || loaders[c].load == kryoflux_load ||
+                    loaders[c].load == pri_load || loaders[c].load == mfm_load ||
+                    loaders[c].load == fdi_load)
+                    d86f_flux_attach(drv);
+#endif
                 fdd_media_inserted(drv);
                 return;
             }
@@ -1141,6 +1249,15 @@ fdd_close(void *priv)
         fdd_tape_eject();
         return;
     }
+
+#ifdef PHYSICAL_STORAGE
+    /* A second swap must never reinstall handlers for a closed image. */
+    timer_stop(&transport[drv->id].insert_timer);
+    transport[drv->id].inserting = 0;
+    /* Do not dispatch a seek's deferred write into the next disk. */
+    if (drv->pending.pending)
+        fdd_cancel_seek(drv);
+#endif
 
     const int pc98 = drv->ctrl && drv->ctrl->is_pc98 && drv->ctrl->is_pc98(drv->ctrl_priv);
     /* A standalone mechanical seek can finish without a disk. A deferred
@@ -1206,6 +1323,10 @@ fdd_mount(const uint8_t id, const char *path, int wp, int *left_out)
 
     /* The CPU thread can poll any disk image while it is mounted. */
     runctl_sync_pause();
+#ifdef PHYSICAL_STORAGE
+    const int old_rpm = fdd_image_rpm(drv);
+    const int old_changed = drv->changed;
+#endif
     if (fat_image_is_source(bare)) {
         /* If the folder can't be built, the disk in the drive stays. */
         ret = fdd_mount_folder(drv, bare, wp, left_out);
@@ -1214,6 +1335,11 @@ fdd_mount(const uint8_t id, const char *path, int wp, int *left_out)
         drv->read_only = !!wp;
         fdd_load(drv, fn);
     }
+#ifdef PHYSICAL_STORAGE
+    /* A rejected folder build can leave the old disk in place. */
+    if (ret == FAT_IMAGE_OK || !drv->image_path[0])
+        fdd_transport_change(drv, old_rpm, old_changed);
+#endif
     runctl_sync_resume();
 
     media_changed(MEDIA_FLOPPY, id);
@@ -1225,7 +1351,14 @@ void
 fdd_eject(const uint8_t id)
 {
     runctl_sync_pause();
+#ifdef PHYSICAL_STORAGE
+    const int old_rpm = fdd_image_rpm(&drives[id]);
+#endif
     fdd_close(&drives[id]);
+#ifdef PHYSICAL_STORAGE
+    if (old_rpm)
+        fdd_transport_change(&drives[id], old_rpm, drives[id].changed);
+#endif
     runctl_sync_resume();
 
     media_changed(MEDIA_FLOPPY, id);
@@ -1299,6 +1432,11 @@ fdd_byteperiod(void *priv)
 
     if ((drv != NULL) && (drv->fmt.byteperiod != NULL))
         ret = drv->fmt.byteperiod(drv);
+#ifdef PHYSICAL_STORAGE
+    /* Apply the shaft ratio after any format-specific clock events. */
+    if (drv && drv->fmt.poll == d86f_poll)
+        ret = d86f_flux_period(drv, ret);
+#endif
 
     return ret;
 }
@@ -1391,6 +1529,14 @@ fdd_reset(void)
            and every other timer stops. Take the timer out first. */
         timer_disable(&drv->poll_time);
         timer_add(&drv->poll_time, fdd_poll, &drives[i], 0);
+#ifdef PHYSICAL_STORAGE
+        /* A hard reset can tear down the timer queue while retaining the
+           image. Finish those strokes instead of stranding the disk. */
+        if (transport[i].ejecting && !timer_is_enabled(&transport[i].eject_timer))
+            fdd_eject_complete(drv);
+        if (transport[i].inserting && !timer_is_enabled(&transport[i].insert_timer))
+            fdd_insert_complete(drv);
+#endif
         /* The poll timer is the flux engine's clock: without it the drive never
            advances and every command stalls. A system reset does not stop a spinning
            motor - boards like the Tandy 2000 strap the motor lines on and have no DOR
@@ -1417,7 +1563,8 @@ fdd_readsector(void *priv, const int sector, const int track, const int side,
         return;
 
 #ifdef PHYSICAL_STORAGE
-    storage_physics_fdd(drv->id, fdd_is_525(drv), drive_types[drv->type].max_track, drv->motoron, fdd_getrpm(drv), drv->track, 1);
+    if (!drv->empty)
+        storage_physics_fdd(drv->id, fdd_is_525(drv), drive_types[drv->type].max_track, drv->motoron, fdd_getrpm(drv), drv->track, 1);
 #endif
     fdd_log("fdd_readsector(%d, %d, %d, %d, %d, %d)\n", drv->id, sector, track, side,
                                                         density, sector_size);
@@ -1461,7 +1608,8 @@ fdd_writesector(void *priv, const int sector, const int track, const int side,
         return;
 
 #ifdef PHYSICAL_STORAGE
-    storage_physics_fdd(drv->id, fdd_is_525(drv), drive_types[drv->type].max_track, drv->motoron, fdd_getrpm(drv), drv->track, 2);
+    if (!drv->empty)
+        storage_physics_fdd(drv->id, fdd_is_525(drv), drive_types[drv->type].max_track, drv->motoron, fdd_getrpm(drv), drv->track, 2);
 #endif
     fdd_log("fdd_writesector(%d, %d, %d, %d, %d, %d)\n", drv->id, sector, track, side,
             density, sector_size);

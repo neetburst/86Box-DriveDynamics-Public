@@ -12,10 +12,12 @@ void ps_servo_tick(ps_drive *d)
     if (c->kind >= PS_CD) { ps_optical_tick(d); return; }
     double pitch = c->track_pitch_mm, dest = d->cmd.radius_mm;
     s->step_impulse = s->impact = 0;
+    if (d->scsi.model) dest=ps_scsi_tick(d,dest);
     if (stepped) {
         dest = c->outer_mm - round((c->outer_mm-dest)/pitch)*pitch;
         dest = ps_clip(dest,c->inner_mm,c->outer_mm);
         if (d->index_recal) ps_st506_tick(d,dest);
+        else if (d->scsi.model) d->step_pos=dest;
         else if (d->mfm.spec) ps_mfm_tick(d,dest);
         else ps_step_tick(d,dest);
     } else d->step_pos = dest;
@@ -93,7 +95,8 @@ void ps_servo_tick(ps_drive *d)
      * stop. Drag can otherwise pull the spindle repeatedly out of lock
      * and make the head bounce between loaded and unloaded. */
     double load = 0;
-    if (s->target_rpm > 0 && (c->kind == PS_HDD || d->cmd.gate != PS_IDLE)) {
+    int media=c->kind>PS_FLOPPY_525 || (d->loader.loaded && d->loader.media && !d->loader.busy);
+    if (media && s->target_rpm > 0 && (c->kind == PS_HDD || d->cmd.gate != PS_IDLE)) {
         const double q = ps_clip((s->rpm/s->target_rpm-.85)/.15,0,1);
         load = q*q*(3-2*q);
     }
@@ -106,8 +109,11 @@ void ps_servo_tick(ps_drive *d)
     else d->settle = 0;
     s->locked = d->settle > (d->settle_hold ? d->settle_hold*(1+1.78*d->short_seek) : .002);
     if (d->index_recal) s->locked &= d->homed && d->step_age >= .018;
-    s->read_gate = s->locked && d->cmd.gate == PS_READ;
-    s->write_gate = s->locked && d->cmd.gate == PS_WRITE;
+    int accessible = media && s->locked && (!d->scsi.model || d->scsi.status.phase==PS_SCSI_READY);
+    if ((d->scsi.signals&PS_SCSI_POSITION) && fabs(d->cmd.radius_mm-s->radius)>=.5*pitch)
+        accessible=0;
+    s->read_gate = accessible && d->cmd.gate == PS_READ;
+    s->write_gate = accessible && d->cmd.gate == PS_WRITE;
 }
 
 /* Infer the actuator bandwidth and cruise speed from neighboring-track
@@ -118,6 +124,7 @@ int ps_set_travel(ps_drive *d, uint32_t cylinders, double adjacent_us, double fu
     if (!d || d->s.frame || d->c.kind != PS_HDD || cylinders < 2 ||
         !(adjacent_us >= 250 && adjacent_us <= 50000) ||
         !(full_us > 2*adjacent_us && full_us <= 1000000)) return 0;
+    if (ps_scsi_travel(d,0)) return 1;
     const double span = d->c.outer_mm - d->c.inner_mm;
     const double step = adjacent_us * 1e-6;
     d->c.track_pitch_mm = ps_clip(span/(cylinders-1),.00001,2);
@@ -140,6 +147,7 @@ uint32_t ps_hdd_lines(const ps_drive *d)
     if (s->target_rpm <= 0 || fabs(s->rpm - s->target_rpm) >= .018 * s->target_rpm)
         return 0;
     /* A spindle at speed still has to finish its startup sequence. */
+    if (d->scsi.model && d->scsi.status.phase!=PS_SCSI_READY) return 0;
     if ((d->index_recal && !d->homed) ||
         (d->mfm.spec && (!d->mfm.ready || !d->mfm.io.at_speed)))
         return 0;
@@ -155,26 +163,51 @@ uint32_t ps_hdd_lines(const ps_drive *d)
     return PS_HDD_READY | PS_HDD_SEEK_COMPLETE;
 }
 
-double ps_seek_time_us(const ps_drive *drive, double position, uint32_t gate)
+static double predict_seek(const ps_drive *drive,double position,uint32_t gate,
+                           uint32_t sector,uint32_t spt)
 {
     if (!drive) return -1;
+    if (drive->scsi.model && drive->scsi.status.phase!=PS_SCSI_READY) return -1;
     ps_drive probe = *drive;
     if (!ps_access(&probe,position,gate,1)) return -1;
     /* Same mechanical and electrical ticks as playback. The acoustic
      * observer cannot affect the solution, so skip it in the forecast.
      * Always re-evaluate lock at the new destination before accepting it. */
-    if (!ps_mfm_copy(&probe,drive)) return -1;
+    /* Qualified Cheetahs execute host tasks against immutable flash.
+     * Borrow that mapping instead of cloning 4 MiB of cache per seek. */
+    if (!drive->scsi.cheetah && !ps_mfm_copy(&probe,drive)) return -1;
     const uint32_t limit = probe.c.sample_rate * 30u;
     double result=-1;
     for (uint32_t frames = 0; frames < limit; ++frames) {
         ps_servo_tick(&probe);
-        if (probe.s.locked) {
+        if (probe.s.locked && (!(probe.scsi.signals&PS_SCSI_POSITION) ||
+                               (ps_hdd_lines(&probe)&PS_HDD_SEEK_COMPLETE))) {
             result=frames ? (frames+1)*1e6/probe.c.sample_rate : 0;
+            if (spt) {
+                /* At lock, integrate to the next sector header at the
+                 * actual spindle speed. The residual speed error over
+                 * at most one revolution is negligible at regulation. */
+                double turn=60e6/probe.s.rpm;
+                double wait=(double)sector/spt-probe.s.phase;
+                if (wait<0) wait+=1;
+                result+=(wait+1.0/spt)*turn;
+            }
             break;
         }
         ps_motor_tick(&probe);
         ++probe.s.frame;
     }
-    ps_mfm_close(&probe);
+    if (!drive->scsi.cheetah) ps_mfm_close(&probe);
     return result;
+}
+
+double ps_seek_time_us(const ps_drive *drive,double position,uint32_t gate)
+{
+    return predict_seek(drive,position,gate,0,0);
+}
+
+double ps_scsi_sector_us(const ps_drive *d,double position,uint32_t gate,uint32_t sector,uint32_t spt)
+{
+    if (!d || !ps_scsi_is_18lp(d) || !spt || sector>=spt || !gate) return -1;
+    return predict_seek(d,position,gate,sector,spt);
 }

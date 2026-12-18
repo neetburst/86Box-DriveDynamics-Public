@@ -455,6 +455,7 @@ hdd_audio_reset(void)
     /* ISA controllers apply drive geometry during hdc_reset, after sound startup. */
     for (unsigned i = 0; i < HDD_NUM; ++i) {
         if (hdd[i].bus_type != HDD_BUS_DISABLED && hdd[i].fn[0] &&
+            (hdd[i].bus_type != HDD_BUS_SCSI || hdd[i].priv) &&
             (hdd[i].rpm || !hdd[i].speed_preset)) {
             const char *name = hdd_audio_get_profile_internal_name(hdd[i].audio_profile);
             if (!hdd[i].audio_profile && hdd[i].speed_preset < (unsigned)hdd_preset_get_num()) {
@@ -468,6 +469,8 @@ hdd_audio_reset(void)
                 else if (!strcmp(model, "MNS8425")) name = "miniscribe-8425";
             }
             storage_physics_select(i, 1, name);
+            if (hdd[i].bus_type == HDD_BUS_SCSI)
+                storage_physics_scsi_select(i, hdd_preset_get_internal_name(hdd[i].speed_preset));
             storage_physics_hdd(i, hdd[i].bus_type == HDD_BUS_MFM, hdd[i].rpm, 0, 0);
             storage_physics_travel(i, hdd[i].phy_cyl, hdd[i].cyl_switch_usec, hdd[i].full_stroke_usec);
         }

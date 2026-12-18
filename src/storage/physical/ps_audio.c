@@ -192,7 +192,8 @@ support_tick(ps_audio_mode *m, double impulse)
  * are illustrative estimates for different span, mass and damping. */
 typedef struct {
     const char *name;
-    double panel_hz, decay_ms, cutoff, preload, panel_transfer_ms;
+    /* Unsupported spans and effective steel gauge in metres. */
+    double width, length, gauge, decay_ms, cutoff, preload, panel_transfer_ms;
     struct {
         double panel, bracket_hz, bracket, leak, cage_hz, cage;
         double lower_hz, lower_ms, upper_hz, upper_ms, guide;
@@ -201,17 +202,75 @@ typedef struct {
 } case_model;
 static const case_model cases[] = {
     { .name="bench" },
-    { "pb300sx", 82,40,1750,.19,27,
+    { "pb300sx", .218,.241,.00090,40,1750,.19,27,
       {{.016,410,.015,.63,966,.002,306,45,338,60,.032, .7,.013,2280,.022},
        {.035,490,.012,.48,328,.008, .flex_gain=.013,.local_hz=2050,.local_gain=.010},
        {.010,332,.005,.54}} },
-    { "desktop", 112,24,2350,.08,0,
+    { "desktop", .194,.220,.001,24,2350,.08,0,
       {{.013,364,.007,.64}, {.018,307,.009,.58}, {.009,287,.006,.56}} },
-    { "tower", 67,51,2950,.06,0,
+    { "tower", .248,.289,.001,51,2950,.06,0,
       {{.019,295,.006,.72}, {.024,251,.008,.66}, {.011,231,.006,.62}} },
-    { "damped", 97,12,1200,.04,0,
+    { "damped", .211,.234,.001,12,1200,.04,0,
       {{.006,340,.003,.34}, {.008,277,.004,.31}, {.004,262,.002,.25}} }
 };
+
+/* Simply supported steel panel. Broadside Rayleigh radiation cancels
+ * modes even in either index. See LOADING.md for the projection and
+ * normalization. The fitted PB carrier couples the bay to the sheet. */
+static void panel_init(ps_audio *a,const case_model *model,unsigned bay,double contact)
+{
+    static const unsigned index[6][2]={{1,1},{1,3},{3,1},{3,3},{1,5},{5,1}};
+    const double pi=.5*PS_TAU, h=model->gauge, rho=7850;
+    const double area=model->width*model->length;
+    const double D=2.e11*h*h*h/(12*(1-.30*.30)), mass=rho*h*area/4;
+    const double wave=pi*pi*sqrt(D/(rho*h));
+    const double x=bay==1 ? .25 : .18, y=bay==0 ? .29 : bay==1 ? .225 : .38;
+    const double tau=model->decay_ms*.001;
+    const double transfer=bay<2 ? model->panel_transfer_ms*.001 : 0;
+    const double dt=a->inv_rate;
+    a->bay.k=-expm1(-PS_TAU*320*dt);
+    a->bay.scale=model->bay[bay].panel*contact/(dt*PS_TAU*82);
+    for(unsigned i=0;i<6;i++) {
+        const unsigned m=index[i][0], n=index[i][1];
+        const double kx=m/model->width, ky=n/model->length;
+        const double w=wave*(kx*kx+ky*ky);
+        /* Constant loss factor above the fundamental, plus joint losses. */
+        const double loss=(!i && transfer) ? 1/transfer :
+            1/tau+.021*(w-wave*(1/(model->width*model->width)+1/(model->length*model->length)));
+        const double wd=sqrt(w*w-loss*loss);
+        const double shape=sin(pi*m*x)*sin(pi*n*y);
+        const double radiation=4*area/(pi*pi*m*n);
+        /* Reference mobility for the normalized mount impulse bus. */
+        double gain=shape*radiation/mass*12;
+        if(transfer) gain*=tau/transfer;
+        if(!i && transfer) {
+            support_init(&a->carrier,wd/PS_TAU,transfer,2*dt/transfer,dt);
+            support_init(&a->panel,wd/PS_TAU,transfer,2*dt/transfer,dt);
+        }
+        ps_audio_mode *p=&a->bay.mode[i];
+        support_init(p,wd/PS_TAU,1/loss,gain,dt);
+        p->harmonic=loss/wd;
+    }
+}
+
+static inline double panel_tick(ps_audio *a,double impulse)
+{
+    /* Spread the input over the joint compliance before differentiating.
+     * For impulse response e^-ct sin(wd t)/wd the velocity is x-c*y/wd.
+     * Differencing includes the direct acceleration during contact. */
+    a->bay.load+=a->bay.k*(impulse-a->bay.load);
+    if(fabs(a->bay.load)<1e-22) a->bay.load=0;
+    double v=0;
+    for(unsigned i=0;i<6;i++) {
+        ps_audio_mode *p=&a->bay.mode[i];
+        support_tick(p,a->bay.load);
+        v+=p->x-p->harmonic*p->y;
+    }
+    if(a->panel.gain) v=support_tick(&a->panel,support_tick(&a->carrier,v));
+    const double out=(v-a->bay.velocity)*a->bay.scale;
+    a->bay.velocity=v;
+    return out;
+}
 
 /* Append the acoustic variants so the existing indices stay stable. */
 static const char *const rooms[] = {
@@ -252,7 +311,7 @@ int ps_set_case(ps_drive *d, const char *name)
     a->case_name=ps_case_name(i);
     if (enclosure) i=enclosure;
     const case_model *model=&cases[i];
-    a->bay.gain=0;
+    memset(&a->bay,0,sizeof a->bay);
     a->guide_mount[0].gain=0;
     a->upper[0].gain=0;
     a->clamp_loss=0;
@@ -261,19 +320,7 @@ int ps_set_case(ps_drive *d, const char *name)
     const unsigned j=d->c.kind<=PS_FLOPPY_525 ? d->c.kind : 2;
     const double contact=.35+d->c.mounting;
     const double loss=.84+.25*d->c.mounting;
-    support_init(&a->bay,model->panel_hz,.001*model->decay_ms,
-                 model->bay[j].panel*contact,a->inv_rate);
-    if (model->panel_transfer_ms && j<2) {
-        /* Reduced transfer from the floppy bay via its carrier to the
-         * radiating panel. Use a common pole for the unresolved stages.
-         * Their cascade fits the slower attack without a long idle tail.
-         * Normalize each stage for its peak response at resonance. */
-        const double tau=.001*model->panel_transfer_ms;
-        support_init(&a->bay,model->panel_hz,tau,
-                     model->bay[j].panel*contact*model->decay_ms/model->panel_transfer_ms,a->inv_rate);
-        support_init(&a->carrier,model->panel_hz,tau,2*a->inv_rate/tau,a->inv_rate);
-        support_init(&a->panel,model->panel_hz,tau,2*a->inv_rate/tau,a->inv_rate);
-    }
+    panel_init(a,model,j,contact);
     support_init(&a->bracket,model->bay[j].bracket_hz,.013/loss,
                  model->bay[j].bracket*contact,a->inv_rate);
     support_init(&a->cage,model->bay[j].cage_hz,.017/loss,
@@ -372,15 +419,40 @@ order(double phase, double turns_per_sample, double multiplier)
 void
 ps_audio_init(ps_audio *a, const ps_config *c)
 {
-    const ps_voice *v = ps_voice_get(c->profile);
+    const ps_voice *v = c->kind>=PS_CD ? NULL : ps_voice_get(c->profile);
     const acoustic_body *body = &bodies[c->kind];
     memset(a, 0, sizeof(*a));
+    const char *optical_id=c->kind>=PS_CD ? ps_profile_name(c->profile) : NULL;
+    a->slim=optical_id && (!strcmp(optical_id,"cd-slim") || !strcmp(optical_id,"dvd-slim"));
     ps_bearing_init(&a->bearing_model,c);
     a->single_hall=ps_single_hall(v);
     a->count        = c->fidelity == PS_DETAILED ? PS_AUDIO_MODES : 8;
     a->noise_key    = c->seed ^ (UINT32_C(0x9e3779b9) * (c->kind + 1));
     a->rate         = c->sample_rate;
     a->inv_rate     = 1.0 / a->rate;
+    if(a->slim) {
+        const double tau=.00056;
+        support_init(&a->stator_flex,3190,tau,.20*a->inv_rate/tau,a->inv_rate);
+    }
+    if(c->kind>=PS_CD) {
+        /* Simply supported round steel guides. For a solid cylinder
+         * sqrt(I/A)=diameter/4. The estimated free span, screw root
+         * and joint loss differ from the yoke's own resonances. */
+        const double span=c->kind==PS_CD ? .080 : .074;
+        /* Lossy pickup shoe between the suspended objective and guide.
+         * Approximate its mobility by two real poles. */
+        a->shoe_kl=-expm1(-PS_TAU*620*a->inv_rate);
+        a->shoe_kh=-expm1(-PS_TAU*2800*a->inv_rate);
+        const double pi=PS_TAU/2;
+        for(unsigned j=0;j<3;j++) {
+            double k=(j==2?3:2)*pi/(span*(j==1?.78:1));
+            double omega=k*k*(j==1?.0024:.003)*.25*sqrt(2e11/7850);
+            double loss=.046+.049*c->mounting+(j==1?.023:0);
+            if(omega*a->inv_rate<.88*pi)
+                support_init(&a->rail_bend[j],omega/PS_TAU,1/(loss*omega),
+                             omega*a->inv_rate*(j==2?.29:.56),a->inv_rate);
+        }
+    }
     a->inv_speed    = 1.0 / (c->kind>=PS_CD ? 6500 : c->nominal_rpm);
     a->inv_current  = 1.0 / c->max_current;
     a->inv_velocity = 1.0 / c->max_velocity;
@@ -636,9 +708,10 @@ bearing_impact(ps_audio *a, double phase, double severity)
 }
 
 float
-ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_sq)
+ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_sq,
+              double loader_sound, double loader_kick)
 {
-    const ps_voice *v = ps_voice_get(c->profile);
+    const ps_voice *v = c->kind>=PS_CD ? NULL : ps_voice_get(c->profile);
     const acoustic_body *b = &bodies[c->kind];
     const uint32_t key = (uint32_t) s->frame ^ (uint32_t) (s->frame >> 32) ^ a->noise_key;
     const double rolling_sound=ps_bearing_surface(&a->bearing_model,c,s);
@@ -688,9 +761,24 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
                  + .11 * order(motor_phase, motor_freq, 24 * pole);
         mag *= b->magnetic * moving * (.014 * current + .006 * drive) * (1 + .11 * twice);
     }
+    /* A slim spindle is isolated from the main chassis. Keep the
+     * radial pressure path separate from torque at the bearing boss. */
+    if(a->slim) mag*=.075;
     const double imbalance = speed * speed * (.003 + .009 * c->imbalance);
     const double rotation  = imbalance * (shaft + .27 * twice) + .021 * s->vibration + mag;
-    double motor = rotation + .020 * ac_torque + .017 * ac_load;
+    /* A slim deck carries more of the radial force through its shell
+     * and less of the reaction torque through the spindle boss. */
+    const double mount_torque=a->slim ? .27*ac_torque : ac_torque;
+    double motor = rotation + .020 * mount_torque + .017 * ac_load;
+    if(a->slim) {
+        /* Radial pressure depends on squared gap flux. Use the actual
+         * winding current and eccentric gap. The DC preload cannot
+         * radiate. The ordinary shaft orders above continue throughout. */
+        const double field=s->current*a->inv_current*(1+c->imbalance*shaft);
+        const double pressure=field*field;
+        const double force=pressure-filter(&a->stator_pressure,pressure,a->k_flux);
+        motor+=.021*force+.15*support_tick(&a->stator_flex,force);
+    }
     if (v) {
         motor *= v->motor;
         /* Rotor orders of the direct-drive winding disappear on coast.
@@ -718,7 +806,7 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
     const double air = filter(&a->airflow, air_n, floppy ? rim_mm / (rim_mm + .14) : a->k_air);
     /* Smooth only the radiation gain. Windage torque is independent. */
     const double wind_gain=filter(&a->wind_gain,c->wind_gain,a->inv_rate/(.015+a->inv_rate));
-    const double wind = wind_gain * (c->kind==PS_HDD || c->kind==PS_ST506 ? .51 : .85) * ambience * b->air * speed * speed * (.032 + .004 * twice)
+    const double wind = wind_gain * (c->kind==PS_HDD || c->kind==PS_ST506 ? .51 : a->slim ? .46 : .85) * ambience * b->air * speed * speed * (.032 + .004 * twice)
                       * (air - filter(&a->air_dc, air, a->k_rumble));
     const double rub = clip(s->contact, 0, 1) * moving;
     const double rub_spot = rub * (.68 + .32 * twice);
@@ -847,7 +935,7 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
             guide_force=2900*a->inv_rate*profile*velocity*a->guide_load*(.7+.3*fabs(coil));
         }
         if (a->rail.gain) seat+=support_tick(&a->rail,kick*(1-.5*rock+.5*bend));
-        if (a->bay.gain) {
+        if (a->bay.scale) {
             /* Opposite flanks push the base in the same normal direction.
              * Project the change in speed onto that contact, keeping the
              * axial impulse signed for the cage. Deceleration unloads
@@ -915,8 +1003,11 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
      * overlap and the force is predominantly a continuous vibration. */
     /* On the ST-225 the measured modes resolve overlap themselves.
      * The current transfer already weakens when the governor unloads. */
-    const double winding_hit=.039*edge/(a->seat_k ? 1 : 1+5*speed*speed)+.27*release;
-    motor+=.008*(lost-filter(&a->commutation_dc,lost,a->k_motor));
+    /* The slim bridge already excites the stator from actual winding
+     * pressure. Only the small tangential reaction reaches the deck. */
+    const double winding_hit=(a->slim?.003:.039)*edge/(a->seat_k ? 1 : 1+5*speed*speed)
+                            +(a->slim?.009:.27)*release;
+    motor+=(a->slim?.002:.008)*(lost-filter(&a->commutation_dc,lost,a->k_motor));
     const double shock = bump + latch + .05 * (load - a->last_load) + .09 * (rub_spot - a->rub_last);
     a->last_coil = coil;
     a->last_head = s->head_load;
@@ -992,16 +1083,21 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
     /* Periodic loading from the optical sled transmission. Its phase follows
      * actual position, including reversals. The assumed pitch is 0.8 mm. */
     double sled = 0;
-    if (c->kind >= PS_CD && velocity>0) {
+    if (c->kind >= PS_CD && a->screw_rate>0) {
         /* Reduction train and lead screw. Both orders reverse with the
          * sled. The mesh force depends on transmitted torque. */
-        const double turn=(s->radius-c->inner_mm)/.8;
-        const double rate=fabs(s->velocity)*a->inv_rate/.8;
-        /* Sled reaction divides between the screw bearing at the
-         * inner end and the guide at the outer end. */
-        const double mesh=velocity*(.014+.032*a->mesh_load)*(.77+.23*travel);
-        sled=mesh*(order(turn,rate,1)+.57*order(turn,rate,3)
-                  +.38*order(turn,rate,11)+.16*order(turn,rate,22));
+        const double turn=a->screw_turn;
+        const double rate=a->screw_rate*a->inv_rate;
+        /* Axial load on the nut is not a once-per-turn force. Only
+         * rotor imbalance (estimated 0.7 g at 2 um eccentricity)
+         * acts at shaft speed. Mesh stiffness variation and motor
+         * torque ripple act on a fraction of the contact load. */
+        const double omega=PS_TAU*a->screw_rate;
+        const double imbalance=.0007*2.e-6*omega*omega;
+        const double load=1.17*a->mesh_load*fmin(1,a->screw_rate*.8*a->inv_velocity);
+        const double ripple=.009*order(turn,rate,3)+.025*order(turn,rate,11)
+                            +.008*order(turn,rate,22);
+        sled=.23*(.77+.23*travel)*(imbalance*order(turn,rate,1)+load*ripple);
     } else if (c->kind == PS_MO && velocity > 0) {
         const double gear = s->radius / .8;
         const double rate = fabs(s->velocity) * a->inv_rate / .8;
@@ -1011,7 +1107,18 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
 
     /* The moving yoke radiates through its surface velocity. Holding
      * currents and static offsets have no direct acoustic output. */
-    const double pickup = 2.15*a->pickup_velocity;
+    const double pickup = (a->slim?2.45:2.15)*a->pickup_velocity;
+    double rail=0;
+    if(c->kind>=PS_CD) {
+        const double left=a->rail_input[0],right=a->rail_input[1];
+        rail=support_tick(&a->rail_bend[0],left-right)
+            +support_tick(&a->rail_bend[1],right-.45*left)
+            +support_tick(&a->rail_bend[2],left+right);
+        /* Broadband inertia path in parallel with local beam bending.
+         * A stationary load has no radiated velocity. */
+        const double reaction=a->objective_load-filter(&a->shoe_low,a->objective_load,a->shoe_kl);
+        rail+=filter(&a->shoe_high,reaction,a->shoe_kh);
+    }
     double output = pickup + .82 * motor + .67 * bearing + .88 * wind + .78 * friction + slide + impact + sled + a->step_path*seat + .5*winding_hit;
     /* A change in pivot torque loads the frame on acceleration and
      * braking. Uniform travel carries only weak bearing noise. */
@@ -1163,12 +1270,13 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
         }
     } else output += ps_bearing_tick(&a->bearing_model,c,s);
     output+=rolling_sound;
+    output+=loader_sound;
+    if (!a->bay.scale) output+=rail;
     /* Band-limit body radiation, reject subsonic shaft displacement and
      * leave headroom for the mixer. Keep normal operating levels linear. */
-    if (a->bay.gain) {
+    if (a->bay.scale) {
         /* Signed impulse from the actuator plus dynamic shaft loading.
-         * Scale continuous force by dt. The two quadratures represent
-         * panel displacement and velocity of the much stiffer bracket. */
+         * Scale continuous force by dt. */
         if (!floppy) {
             const double speed_now=s->velocity*a->inv_velocity;
             normal_kick=mount_kick=.35*(speed_now-a->mount_speed);
@@ -1177,14 +1285,15 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
         /* The panel sees the net reaction. The local supports see
          * different moments. Do not modulate spindle force or an
          * already ringing mode as the carriage passes a node. */
-        const double shaft_kick=a->inv_rate*(65*rotation+4*ac_torque);
+        const double shaft_kick=a->inv_rate*(65*rotation+4*mount_torque)+loader_kick;
         const double bracket=1+rock-.65*bend;
         const double cage=1-.62*rock+.36*bend;
-        support_tick(&a->bay,normal_kick+shaft_kick);
-        double panel=a->bay.y;
-        if (a->panel.gain) panel=support_tick(&a->panel,support_tick(&a->carrier,panel));
+        const double panel=panel_tick(a,normal_kick+shaft_kick);
         const double bracket_load=normal_kick+a->shoe*guide_release;
         double structure=panel+support_tick(&a->bracket,bracket*bracket_load+shaft_kick);
+        /* Pickup guide and screw bosses excite the tray frame directly.
+         * The parallel air path still traverses the cover filter. */
+        structure+=rail*(.35+c->mounting);
         if (a->cage.gain) structure+=support_tick(&a->cage,cage*mount_kick+shaft_kick);
         if (a->upper[0].gain) {
             const double local=bracket*guide_release+.35*delta_coil+.55*radial+guide_force;
@@ -1203,7 +1312,10 @@ ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_s
         const double vents=a->leakage*(.22*output+.78*covered);
         /* Signed projection onto the base, before airborne leakage, room
          * radiation or the audio output limiter. */
-        a->mount_load=(float)(panel+.42*(structure-panel));
+        /* Send the support velocity to the feet, not the acoustic
+         * pressure derivative at the listening position. */
+        const double base=a->bay.velocity*a->bay.scale*a->inv_rate*PS_TAU*82;
+        a->mount_load=(float)(base+.42*(structure-panel));
         output=structure+vents;
         if (a->room) output=ps_room_tick(a->room,output,vents);
     }

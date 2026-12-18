@@ -2518,7 +2518,7 @@ fdc_read(uint16_t addr, void *priv)
 
                 if (fdc->flags & FDC_FLAG_PS2) {
                     if (fdc->dor & (0x10 << drive))
-                        ret = (drv->changed || drv->empty) ? 0x00 : 0x80;
+                        ret = fdd_disk_changed(drv) ? 0x00 : 0x80;
                     else
                         ret = 0x00;
                     /* DMA Enable, No Write Precomp and 250K bps Rate Select
@@ -2530,7 +2530,7 @@ fdc_read(uint16_t addr, void *priv)
                     ret |= (fdc->rate & 0x03);
                 } else if (fdc->flags & FDC_FLAG_PS2_MCA) {
                     if (fdc->dor & (0x10 << drive)) {
-                        ret = (drv->changed || drv->empty) ? 0x80 : 0x00;
+                        ret = fdd_disk_changed(drv) ? 0x80 : 0x00;
                         ret |= ((fdc->rate & 0x03) << 1);
                         ret |= fdc_get_densel(fdc, drive);
                         ret |= 0x78;
@@ -2551,7 +2551,7 @@ fdc_read(uint16_t addr, void *priv)
                         if ((drive == 1) && (fdc->flags & FDC_FLAG_TOSHIBA))
                             ret = 0x00;
                         else
-                            ret = (drv->changed || drv->empty) ? 0x80 : 0x00;
+                            ret = fdd_disk_changed(drv) ? 0x80 : 0x00;
                     } else
                         ret = 0x00;
 

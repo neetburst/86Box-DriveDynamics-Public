@@ -4,6 +4,8 @@
 #include "physical_storage.h"
 #include "ps_audio.h"
 #include "drive_fw_io.h"
+#include "ps_loader.h"
+#include "ps_optical_signal.h"
 #include <math.h>
 
 #define PS_TAU 6.2831853071795864769
@@ -36,17 +38,27 @@ typedef struct ps_yoke {
     double x, v, c, s, z, compliance;
 } ps_yoke;
 typedef struct ps_pickup {
+    ps_optical_signal surface;
+    double cursor, arc_origin, loss_s, last_z, last_vz, last_x, last_vx;
+    double light, density, fill;
+    double focus_gain, tracking_gain;
+    double transfer_x, transfer_v, transfer_age, transfer_time;
+    double drive_force, base_estimate, crossing_offset;
+    int following;
+    int reading;
     ps_yoke yoke[3];
     double flex_f, flex_t, det_f, det_t, detector_gain, detector_pole;
     ps_optical_state state;
     double multiple, vz, vx, ramp, previous_goal, clock;
     double old_sled_speed, reacquire, signal_loss;
+    double screw_offset, screw_speed, flank_force, lens_reaction;
     double turns, peak;
     unsigned qualified;
     int sweep, carriage, jumping, active;
 } ps_pickup;
 void ps_pickup_init(ps_drive *d);
 void ps_optical_tick(ps_drive *d);
+void ps_optical_spot(ps_drive *d);
 double ps_optical_rpm(const ps_drive *d, double r);
 struct mfm_profile;
 /* One input tick per electromechanical update. Only the acoustic observer
@@ -67,7 +79,21 @@ typedef struct ps_mfm {
     int direction, ready, powered, fallback;
     double delay, since_phase, age, index_time, deadline, stride, winding_track;
 } ps_mfm;
+typedef struct ps_scsi {
+    const struct scsi_mechanism *model;
+    struct st225n *board;
+    struct ps_cheetah *cheetah;
+    double motor_rpm;
+    unsigned signals;
+    uint32_t last_seek;
+    double request_mm, pending_mm, dispatch_time, service_wait;
+    ps_scsi_state status;
+    double goal, dwell, timer, inhibit;
+    unsigned pass;
+} ps_scsi;
 struct ps_drive {
+    ps_loader loader;
+    unsigned queued_load, brake_for_eject;
     uint32_t output_rate;
     uint64_t phase_num; /* fraction of one solver tick, denominator output_rate * 1e9 */
     ps_converter *converter;
@@ -85,6 +111,8 @@ struct ps_drive {
     double dt, omega, integral, step_clock, settle;
     double step_pos, winding_alpha, nominal_drag, drag_speed;
     double ripple, rotor_offset;
+    double launch_phase, static_preload;
+    int quick_tray, slim_start;
     double short_seek;
     double servo_rate, settle_hold, acceleration_limit;
     uint64_t index_base, previous_turn;
@@ -101,7 +129,18 @@ struct ps_drive {
     unsigned overrun, rest_frames;
     int32_t pulse_train;
     ps_mfm mfm;
+    ps_scsi scsi;
 };
+void ps_scsi_reset(ps_drive *d);
+int ps_scsi_travel(ps_drive *d,int writing);
+int ps_scsi_is_18lp(const ps_drive *d);
+double ps_loading_tick(ps_drive *d,int forecast);
+double ps_scsi_tick(ps_drive *d, double dest);
+void st225n_reset(struct st225n *b);
+int st225n_load(ps_drive *d,const uint8_t *rom,uint32_t size,const uint8_t *overlay,uint32_t bytes);
+void st225n_free(struct st225n *b);
+struct st225n *st225n_clone(const struct st225n *b);
+int st225n_tick(ps_drive *d, unsigned cylinder);
 static inline double ps_clip(double x, double lo, double hi)
 {
     return x < lo ? lo : x > hi ? hi : x;

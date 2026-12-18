@@ -830,6 +830,7 @@ hdd_preset_t hdd_speed_presets[] = {
     // Additional MFM presets are appended to preserve existing indices.
     { .name = "[MFM] Seagate ST-506 (5 MB)", .internal_name = "ST506", .model = "st506", .tracks = 153, .hpc = 4, .spt = 17, .zones = 1, .avg_spt = 17, .heads = 4, .rpm = 3600, .full_stroke_ms = 205, .track_seek_ms = 18, .rcache_num_seg = 1, .rcache_seg_size = 17, .max_multiple = 1 },
     { .name = "[MFM] MiniScribe 4020 (16 MB)", .internal_name = "MNS4020", .model = "MiniScribe 4020", .tracks = 480, .hpc = 4, .spt = 17, .zones = 1, .avg_spt = 17, .heads = 4, .rpm = 3600, .full_stroke_ms = 310, .track_seek_ms = 18, .rcache_num_seg = 1, .rcache_seg_size = 17, .max_multiple = 1 },
+    { .name = "[SCSI-1] Seagate ST-225N (20 MB)", .internal_name = "ST225N", .vendor = "SEAGATE", .model = "ST225N", .tracks = 615, .hpc = 4, .spt = 17, .zones = 1, .avg_spt = 17, .heads = 4, .rpm = 3600, .full_stroke_ms = 150, .track_seek_ms = 20, .rcache_num_seg = 1, .rcache_seg_size = 2, .max_multiple = 1 },
     // clang-format on
 };
 

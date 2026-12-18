@@ -59,7 +59,8 @@ class OpenGLRenderer : public QWindow, public RendererCommon {
 public:
     QOpenGLContext *context;
 
-    OpenGLRenderer(QWidget *parent, monitor_t *monitor);
+    OpenGLRenderer(QWidget *parent, monitor_t *monitor, bool auxiliary = false);
+    void presentViewport(const uint8_t *pixels, int pitch, const QRect &crop);
     ~OpenGLRenderer();
 
     std::vector<std::tuple<uint8_t *, std::atomic_flag *>> getBuffers() override;
@@ -116,6 +117,7 @@ private:
     void setup_fbo(struct shader *shader, struct shader_fbo *fbo);
 
     bool    notReady() const { return !isInitialized || isFinalized; }
+    bool    uploadFrame(const uint8_t *pixels, int pitch, const QRect &frame);
     glsl_t *load_glslp(glsl_t *glsl, int num_shader, const char *f);
     glsl_t *load_shaders(int num, char shaders[MAX_USER_SHADERS][512]);
     int     compile_shader(GLenum shader_type, const char *prepend, const char *program, int *dst);

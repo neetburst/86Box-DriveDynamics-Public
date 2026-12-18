@@ -36,10 +36,16 @@ Follow the upstream build instructions below and add `-DPHYSICAL_STORAGE=ON` to 
 | Setting | Effect |
 | --- | --- |
 | `86BOX_STORAGE_MODE=realtime` or `detailed` | Select the mechanics and sound fidelity. |
-| `86BOX_STORAGE_FLUX=tracks` or `tracks-detailed` | Enable continuous magnetic tracks for supported MFM configurations. |
+| `86BOX_STORAGE_FLUX=off`, `detailed`, `tracks`, or `tracks-detailed` | Control the floppy transition channel and continuous magnetic tracks for supported MFM configurations. |
+| `86BOX_STORAGE_CD0=quicktray` or `slim` | Select an optional optical drive mechanism profile for CD/DVD drive 0 (substitute the drive index as needed). |
+| `86BOX_STORAGE_SCSI_READY=1` | Require physical SCSI spin-up readiness and report sense `02/04/01` during startup. |
 | `86BOX_STORAGE_ROMS` | Select a directory of optional drive firmware. |
 
 ### Drive firmware
+
+For SCSI disks, select **Automatic** audio and a drive speed preset. The [SCSI setup and timing notes](src/storage/physical/SCSI.md) cover the optional ST-225N 8051 ROM, Cheetah 18LP C166 startup and seek routines from IBM B227, the remaining mechanical models and the `86BOX_STORAGE_SCSI_READY=1` startup check.
+
+Live floppy and CD/DVD changes use the [media loading model](src/storage/physical/LOADING.md). Try ejecting a spinning disc, closing an empty tray, or swapping a floppy. The motion drives the sound and determines when the guest can access the new medium.
 
 Install the [standard 86Box ROMs](https://github.com/86Box/roms). Then merge the four files from [the DriveDynamics firmware repository](https://github.com/neetburst/86Box-DriveDynamics-ROMs/tree/main/hdd/st506) into the same ROM tree under `roms/hdd/st506/`. Keep the case of each filename. For example, an ST-412 uses `roms/hdd/st506/ST412.bin`. Leave `86BOX_STORAGE_ROMS` unset for normal operation. If set, it points directly at a directory containing those files and overrides the normal search.
 
@@ -51,6 +57,8 @@ Use a copy of your media for experiments. Only attach an 86H file to a compatibl
 
 - [Engine and C API](src/storage/physical/physical_storage.h) and [86Box integration](src/storage/host.c)
 - [86H format, conversion and recovery](src/storage/physical/86H.md), [PSFlux viewer](src/storage/physical/PSFLUX.md) and [continuous-track model](src/storage/physical/CONTINUOUS_TRACKS.md)
+- [86O optical images](src/storage/physical/86O.md), [optical channel](src/storage/physical/OPTICAL_CHANNEL.md), [CD stream](src/storage/physical/CD_STREAM.md) and [DVD stream](src/storage/physical/DVD_STREAM.md)
+- [Floppy transition channel](src/storage/physical/ps_floppy_flux.md), [media loading model](src/storage/physical/LOADING.md) and [SCSI drives and firmware](src/storage/physical/SCSI.md)
 - [Drive Atlas](tools/drive-atlas/README.md) for interactive 3D mechanisms driven by an independent simulation
 - [Drive Labeler](tools/drive-labeler/README.md) for marking recordings, fitting speed curves and comparing synthesized audio
 - [Optional drive firmware names, checksums and provenance](https://github.com/neetburst/86Box-DriveDynamics-ROMs)
@@ -102,6 +110,58 @@ While 86Box already includes a manager for easy handling of multiple machines, s
 * [MacBox for 86Box](https://github.com/Moonif/MacBox) by [Moonif](https://github.com/Moonif) (MacOS only)
 
 To manually use 86Box with multiple machines without a manager, use the `--vmpath`/`-P` command line option.
+
+Routing screenshots
+-------------------
+
+Open **Settings → Routing** to see the video, audio, and MIDI routing graphs.
+
+### Route audio to multiple host devices
+
+In **Preferences → Sound**, select the backend and the output that VMs should
+use by default. OpenAL supports playback and recording on Windows, macOS and
+Linux. XAudio2 on Windows and optional FAudio builds can also select playback
+devices and use OpenAL for recording. Available devices depend on the host
+driver and backend.
+
+In **Settings → Routing → Audio**, use **Assign outputs…** in the Output pane
+or drag a wire from a source to a host output. For example, send **PC speaker**
+to the laptop speakers, keep the sound cards on **Follow Preferences** for
+headphones, and disconnect **Physical storage**. Saving applies the routes
+to this VM. Each source goes to one device, and a device can play many sources.
+
+* In a DriveDynamics build, **Physical storage** routes floppy, hard disk and
+  optical drive mechanics together, including the PC speaker when mounted in
+  the simulated case. Disconnecting this output silences the entire case mix
+  while the drives continue to run. The separate **PC speaker** output is
+  for a speaker outside that mix. **CD audio** carries the disc's music.
+* Builds with `-DPHYSICAL_STORAGE=OFF` have separate floppy and hard disk
+  outputs. The hard disk destination and mute setting double as the physical
+  storage destination when switching builds.
+* Each of the four sound card slots, the MIDI synth and other system audio
+  have their own route. Hardware that mixes the speaker inside another chip,
+  such as the Tandy 1000, keeps that chip's route. External MIDI messages use
+  the MIDI routing page.
+* If a named output cannot open, playback falls back to the preference and
+  then the system default. The VM keeps the saved name. After reconnecting a
+  device, reopen the output or restart the VM to retry it.
+
+For recording, configure an input-capable card and enable **Enable audio input
+(mic/line-in)** under **Settings → Sound**. Grant microphone access to 86Box
+if the host asks. In the Audio **Input** pane, right-click empty space and
+choose **Add block → Host audio input**. Double-click the block to choose a
+device. Wire different inputs to different cards, or combine them with
+**Gain** and **Mixer** blocks. One input can feed several cards.
+
+The graph supports the input selected in Sound settings plus seven named
+inputs. Missing named inputs contribute silence and retry independently.
+Existing VMs keep their previous card connections and default devices.
+
+![Video routing with a monitor clone and two cropped windows](screenshots/86box-monitor-windows.png)
+
+![Audio input and output routing](screenshots/86box-routing-audio-split.png)
+
+![MIDI routing with color-coded MIDI and MPU-401 inputs](screenshots/86box-midi-sockets.png)
 
 Getting started
 ---------------

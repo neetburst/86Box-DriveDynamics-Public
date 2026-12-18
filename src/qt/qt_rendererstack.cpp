@@ -191,6 +191,7 @@ void
 RendererStack::stopRenderer()
 {
     ++rendererGeneration;
+    requestedRenderer = Renderer::None;
     switchInProgress = true;
     if (current) {
         disconnect(this, &RendererStack::blitToRenderer, nullptr, nullptr);
@@ -602,20 +603,28 @@ RendererStack::leaveEvent(QEvent *event)
 void
 RendererStack::switchRenderer(Renderer renderer)
 {
-    const unsigned generation = ++rendererGeneration;
+    ++rendererGeneration;
+    requestedRenderer = renderer;
     switchInProgress = true;
+    readyRenderer = Renderer::None;
+    emit rendererSwitching();
+    if (rendererDeletionPending)
+        return;
     if (current) {
         rendererWindow->finalize();
         boxLayout->removeWidget(current.get());
         disconnect(this, &RendererStack::blitToRenderer, nullptr, nullptr);
 
-        /* Create new renderer only after previous is destroyed! */
-        connect(current.get(), &QObject::destroyed, this, [this, renderer, generation] {
-            if (generation == rendererGeneration)
-                createRenderer(renderer);
-        });
-
-        current.release()->deleteLater();
+        auto *retired = current.release();
+        rendererDeletionPending = true;
+        retired->hide();
+        /* Wait until Qt has fully detached the previous native child window. */
+        connect(retired, &QObject::destroyed, this, [this] {
+            rendererDeletionPending = false;
+            if (requestedRenderer != Renderer::None)
+                createRenderer(requestedRenderer);
+        }, Qt::QueuedConnection);
+        retired->deleteLater();
     } else {
         createRenderer(renderer);
     }
@@ -663,6 +672,7 @@ RendererStack::createRenderer(Renderer renderer)
                     /* Buffers are available only after initialization. */
                     imagebufs        = rendererWindow->getBuffers();
                     switchInProgress = false;
+                    readyRenderer = Renderer::OpenGL3;
                     emit rendererChanged();
                 });
                 connect(hw, &OpenGLRenderer::errorInitializing, this, fallBackToSoftware);
@@ -692,6 +702,7 @@ RendererStack::createRenderer(Renderer renderer)
                     /* Buffers are available only after initialization. */
                     imagebufs        = rendererWindow->getBuffers();
                     switchInProgress = false;
+                    readyRenderer = Renderer::Vulkan;
                     emit rendererChanged();
                     if (wantsWindowShown())
                         this->show();
@@ -716,17 +727,16 @@ RendererStack::createRenderer(Renderer renderer)
     current->setAttribute(Qt::WA_AlwaysStackOnTop);
     current->setStyleSheet("background-color: black");
 
+    currentBuf = 0;
     this->setStyleSheet("background-color: black");
     boxLayout->addWidget(current.get());
-    if (m_monitor_index > 0)
+    if (isVisible() || m_monitor_index > 0)
         current->show();
-
-
-    currentBuf = 0;
 
     if (renderer != Renderer::OpenGL3 && renderer != Renderer::Vulkan) {
         imagebufs        = rendererWindow->getBuffers();
         switchInProgress = false;
+        readyRenderer = Renderer::Software;
         emit rendererChanged();
     }
 }

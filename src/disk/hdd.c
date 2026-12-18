@@ -273,9 +273,11 @@ hdd_seek_get_time(hard_disk_t *hdd, uint32_t dst_addr, uint8_t operation, uint8_
         if (id < HDD_NUM) {
             const unsigned gate = operation == HDD_OP_SEEK ? 0 : operation == HDD_OP_WRITE ? 2 : 1;
             const double other = continuous ? 0 : times[operation != HDD_OP_SEEK];
-            const double motion = storage_physics_seek(id,(double)new_cylinder/(hdd->phy_cyl-1),
-                                                        gate,max_seek_time,other);
-            if (motion >= 0) seek_time = motion + other;
+            uint32_t spt = (!continuous && gate) ? zone->sectors_per_track : 0;
+            uint32_t sector = spt ? (dst_addr-zone->start_sector)%spt : 0;
+            const double access = storage_physics_access(id,(double)new_cylinder/(hdd->phy_cyl-1),
+                                                          gate,max_seek_time,other,sector,spt);
+            if (access >= 0) seek_time = access;
         }
     }
 #endif

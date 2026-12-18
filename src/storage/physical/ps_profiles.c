@@ -111,7 +111,13 @@ static const ps_voice voices[] = {
       {.53,.81,-.86,.63,.54,-.74,.56,.52,.33,-.46,.57,.48},
       {18,10,9,8,7,6,5,6,8,6,7,4},
       {1,4,8,12,18,36},{.008,.003,.0022,.0035,.0029,.002},
-      .21,.61,.32,.49,0,0 }
+      .21,.61,.32,.49,0,0 },
+    /* Optical mechanisms retain their medium's acoustic body. These
+     * IDs select the loader or spindle controller independently. */
+    { .id="cd-quicktray", .kind=PS_CD, .rpm=480 },
+    { .id="dvd-quicktray", .kind=PS_DVD, .rpm=1389 },
+    { .id="cd-slim", .kind=PS_CD, .rpm=480 },
+    { .id="dvd-slim", .kind=PS_DVD, .rpm=1389 }
 };
 /* One Hall channel switches the two windings at both signal edges.
  * The ST-225 changes the connection, not the angular spacing (OEM

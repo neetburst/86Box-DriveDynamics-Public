@@ -15,6 +15,10 @@
 #          Copyright 2024      Jasmine Iwanek.
 #
 
+if(PHYSICAL_STORAGE)
+    set_property(SOURCE scsi_disk.c APPEND PROPERTY COMPILE_DEFINITIONS PHYSICAL_STORAGE)
+endif()
+
 add_library(scsi OBJECT
     scsi.c
     scsi_device.c

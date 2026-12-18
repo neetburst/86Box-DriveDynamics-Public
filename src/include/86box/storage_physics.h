@@ -9,10 +9,20 @@ void storage_case_load(const char *name);
 void storage_physics_start(const int *clock);
 void storage_physics_mount_speaker(void *source);
 void storage_physics_select(unsigned id, int hard_disk, const char *name);
+void storage_physics_scsi_select(unsigned id, const char *preset);
+void storage_physics_scsi_motor(unsigned id, int start);
+unsigned storage_physics_scsi_sense(unsigned id);
 void storage_physics_close(void);
 void storage_physics_mix(int32_t *buffer, uint16_t frames, void *priv);
 void storage_physics_pulse(unsigned id, int direction);
 void storage_physics_fdd(unsigned id, int large, int max_track, int motor, int rpm, int track, unsigned gate);
+struct ps_floppy_flux;
+int storage_physics_fdd_flux(unsigned id, struct ps_floppy_flux *out);
+/* Mechanical completion times in emulated microseconds. A swap includes
+   the remaining eject stroke before insertion can start. */
+uint32_t storage_physics_fdd_media(unsigned id, int large, int max_track, int motor, int rpm, int track, int inserted);
+double storage_physics_optical_tray(unsigned id, int open, int loaded, int dvd, int max_speed, unsigned tracks);
+double storage_physics_optical_tray_remaining(unsigned id);
 void storage_physics_hdd(unsigned id, int stepper, unsigned rpm, double position, unsigned gate);
 int storage_physics_sectors(unsigned id, unsigned heads, unsigned spt, unsigned tracks,
                             uint32_t first, uint32_t count, uint8_t *data, int write,
@@ -36,6 +46,8 @@ static inline uint8_t storage_physics_hdd_status(unsigned id, uint8_t status)
     return (status & (~STORAGE_BOTH | lines)) | (lines & 2);
 }
 double storage_physics_seek(unsigned id, double position, unsigned gate, double budget, double overhead);
+double storage_physics_access(unsigned id,double position,unsigned gate,double budget,
+                              double overhead,uint32_t sector,uint32_t spt);
 struct ide_s;
 int storage_physics_atapi_pending(struct ide_s *ide);
 int storage_physics_optical_busy(unsigned id);

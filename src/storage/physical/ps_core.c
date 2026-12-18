@@ -109,6 +109,8 @@ ps_drive *ps_drive_clone(const ps_drive *src)
     copy->audio.surface=NULL;
     copy->mfm.seagate=NULL;
     copy->mfm.mini=NULL;
+    copy->scsi.board=NULL;
+    copy->scsi.cheetah=NULL;
     if (src->converter) {
         copy->converter=malloc(sizeof(*copy->converter));
         if (!copy->converter) { ps_destroy(copy);return NULL; }
@@ -143,6 +145,7 @@ void ps_reset(ps_drive *d)
     ps_surface_destroy(d->audio.surface);
     struct mfm_fw *seagate=d->mfm.seagate;
     struct mini_fw *mini=d->mfm.mini;
+    const ps_scsi scsi=d->scsi;
     const double servo_rate=d->servo_rate, hold=d->settle_hold, limit=d->acceleration_limit;
     memset(d,0,sizeof(*d));
     d->output_rate=output_rate;
@@ -163,7 +166,6 @@ void ps_reset(ps_drive *d)
     if (c.kind<=PS_FLOPPY_525)
         d->head_alpha=-expm1(-d->dt/(c.kind==PS_FLOPPY_35 ? .00022 : .00033));
     d->winding_alpha = -expm1(-c.winding_r*d->dt/(c.winding_l*d->substeps));
-    if (c.kind>=PS_CD) ps_pickup_init(d);
     d->pickup.multiple = 1;
     d->pickup.state.speed_limit = 10000;
     d->pickup.previous_goal = c.inner_mm;
@@ -173,7 +175,13 @@ void ps_reset(ps_drive *d)
     d->cmd.radius_mm = d->s.radius = d->step_pos =
         c.kind >= PS_MO ? c.inner_mm : c.outer_mm;
     const ps_voice *voice=ps_voice_get(c.profile);
+    if(c.kind>=PS_CD && voice) {
+        d->quick_tray=!strcmp(voice->id,"cd-quicktray") || !strcmp(voice->id,"dvd-quicktray");
+        d->slim_start=!strcmp(voice->id,"cd-slim") || !strcmp(voice->id,"dvd-slim");
+    }
+    if (c.kind>=PS_CD) ps_pickup_init(d);
     d->commutation_sector=-1;
+    d->static_preload=1;
     d->self_bias=voice && !strcmp(voice->id,"seagate-st225");
     d->index_recal=voice && voice->index_recal;
     d->single_hall=ps_single_hall(voice);
@@ -202,6 +210,7 @@ void ps_reset(ps_drive *d)
     d->s.pole_pairs = c.pole_pairs;
     d->s.bus_voltage = c.voltage;
     d->s.winding_c = 24;
+    ps_loader_reset(d);
     d->rotor_offset = (double)(c.seed % 1024) * PS_TAU / 1024.0;
     if (c.balls) {
         const double q=c.ball_ratio*cos(c.contact_angle);
@@ -211,7 +220,10 @@ void ps_reset(ps_drive *d)
     ps_audio_init(&d->audio,&c);
     d->audio.room=room;
     if (case_name) ps_set_case(d,case_name);
-    ps_mfm_init(d);
+    if (scsi.model) {
+        d->scsi=scsi;
+        ps_scsi_reset(d);
+    } else ps_mfm_init(d);
 }
 int ps_get_state(const ps_drive *d, ps_state *s)
 {
@@ -248,11 +260,11 @@ int ps_command_set(ps_drive *d, const ps_command *cmd)
     d->cmd = *cmd;
     /* A buffered controller completes its in-flight burst and accepts
      * the latest target at SEEK COMPLETE, including a request at POST. */
-    if (d->c.kind < PS_CD && d->s.seek_busy && !d->index_recal && !d->mfm.spec)
+    if (d->c.kind < PS_CD && d->s.seek_busy && !d->index_recal && !d->mfm.spec && !d->scsi.model)
         d->cmd.radius_mm = goal;
     if (d->c.kind < PS_CD || !cmd->rpm)
         d->s.target_rpm = cmd->rpm;
-    else if (!d->s.target_rpm)
+    else if (!d->s.target_rpm && !d->loader.verify && d->loader.loaded && d->loader.media)
         d->s.target_rpm = d->c.nominal_rpm;
     d->s.faults = cmd->faults;
     return 1;
@@ -274,7 +286,9 @@ static void tick_block(ps_drive *d, float *out, float *load, uint32_t frames)
         /* Once the shaft, lens and chassis have all settled the optical
          * deck is passive. Keep emulated time, temperature and carrier
          * phase advancing without integrating a million subnormal tails. */
-        if (d->c.kind >= PS_CD && !d->s.target_rpm && d->s.rpm==0 &&
+        const int loading=d->loader.busy || d->loader.tail || d->brake_for_eject || d->queued_load;
+        if (d->c.kind >= PS_CD && !loading && !(d->loader.verify && d->cmd.rpm) &&
+            !d->s.target_rpm && d->s.rpm==0 &&
             d->s.read_status!=PS_READ_WAIT && d->s.read_status!=PS_READ_OUT &&
             d->s.read_status!=PS_READ_RETURN && fabs(d->s.velocity)<.001) {
             if (d->rest_frames >= d->c.sample_rate/2) {
@@ -302,12 +316,14 @@ static void tick_block(ps_drive *d, float *out, float *load, uint32_t frames)
             ++d->rest_frames;
         } else d->rest_frames=0;
         const double phase=d->s.phase;
+        double kick=loading ? ps_loading_tick(d,0) : 0;
         ps_servo_tick(d);
         ps_motor_tick(d);
         if (d->s.read_status>=PS_READ_WAIT && d->s.read_status<=PS_READ_RETURN)
             ps_read_tick(d,phase);
         const double ia=d->head.phase_a, ib=d->head.phase_b;
-        float y = ps_audio_tick(&d->audio,&d->c,&d->s,ia*ia+ib*ib);
+        float y = ps_audio_tick(&d->audio,&d->c,&d->s,ia*ia+ib*ib,
+                                loading ? d->loader.sound : 0,kick);
         if (out) out[i] = y;
         if (load) load[i]=d->audio.mount_load;
         ++d->s.frame;

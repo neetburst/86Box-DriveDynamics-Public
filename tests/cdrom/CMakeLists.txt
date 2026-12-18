@@ -46,6 +46,9 @@ if(BUILD_TESTING)
         ../../src/utils/crc32.c
     )
     target_compile_definitions(cdrom_media_tests PRIVATE IS_TEST)
+    if(PHYSICAL_STORAGE)
+        target_compile_definitions(cdrom_media_tests PRIVATE PHYSICAL_STORAGE)
+    endif()
     target_include_directories(cdrom_media_tests PRIVATE
         ${PROJECT_SOURCE_DIR}/src/include ${PROJECT_BINARY_DIR}/src/include
         ${PROJECT_SOURCE_DIR}/src/cpu)

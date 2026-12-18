@@ -28,6 +28,7 @@ mbstoc16s(uint16_t dst[], const char src[], int len)
 #endif
 
 const device_t fdc_pc98_device        = { 0 };
+const device_t keyboard_pc98_device   = { 0 };
 const device_t pc9801_video_device    = { 0 };
 const device_t pc9801bx4_video_device = { 0 };
 const device_t pc9821xe10_video_device = { 0 };
@@ -331,14 +332,9 @@ test_vx_config(void)
     CHECK(machines[0].device == &pc9801vx_device);
     CHECK(pc9801vx_device.init == NULL);
     const device_config_t *cfg = pc9801vx_device.config;
-    while (cfg->type != CONFIG_END && cfg->type != CONFIG_ADVANCED)
-        cfg++;
-    CHECK(cfg->type == CONFIG_ADVANCED);
-    if (cfg->type == CONFIG_ADVANCED) {
-        CHECK(cfg->description && !strcmp(cfg->description, "Compatibility"));
-        CHECK(cfg[1].type == CONFIG_BINARY && !strcmp(cfg[1].name, "continuous_vrtc") && cfg[1].default_int == 1);
-        CHECK(cfg[2].type == CONFIG_ADVANCED && !cfg[2].description);
-    }
+    /* CRTV is always one-shot, so there is no option for it. */
+    for (; cfg->type != CONFIG_END; cfg++)
+        CHECK(strcmp(cfg->name, "continuous_vrtc"));
 }
 
 static void

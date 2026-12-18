@@ -2,7 +2,7 @@
 
 A physical storage simulation for 86Box. The C engine models spindle speed, actuator travel, drive readiness, mechanical audio and magnetic recording. It can run independently or alongside the emulator.
 
-This public branch builds on [86Box master at 152653de](https://github.com/86Box/86Box/commit/152653de6e16b2703cbb121dc83a1d4986ad5d24). See [AUTHORS](AUTHORS) and [COPYING](COPYING).
+This public branch builds on [86Box master at a8b3f3d1](https://github.com/86Box/86Box/commit/a8b3f3d19ac9a016a9cf2613ff3fffac6ade5b8a). See [AUTHORS](AUTHORS) and [COPYING](COPYING).
 
 ## Build the engine and file viewer
 

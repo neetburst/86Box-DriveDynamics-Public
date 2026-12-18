@@ -19,7 +19,10 @@
 #    pragma GCC diagnostic push
 #    pragma GCC diagnostic ignored "-Wunused-variable"
 #    endif
+// Static Qt builds can link a second VMA implementation from QtGui.
+#    define VMA_NAMESPACE vma86box
 #    include "vk_mem_alloc.h"
+#    undef VMA_NAMESPACE
 #    if defined(__GNUC__)
 #    pragma GCC diagnostic pop
 #    endif
@@ -36,7 +39,7 @@ class VulkanShaderChain
 public:
     libra_vk_filter_chain_t chain;
     VkImage next_image_chain;
-    VmaAllocation next_image_alloc;
+    vma86box::VmaAllocation next_image_alloc;
 };
 
 #   endif
@@ -103,7 +106,7 @@ private:
 
     std::vector<VkImage> swapchainImageScreenshots;
     std::vector<std::pair<void*, uint32_t>> swapchainImageScreenshotMappedPtrs;
-    std::vector<VmaAllocation> swapchainImageScreenshotAllocations;
+    std::vector<vma86box::VmaAllocation> swapchainImageScreenshotAllocations;
 
     std::vector<VkImage> swapchainImages;
     std::vector<VkImageView> swapchainImageViews;
@@ -115,7 +118,7 @@ private:
 #    ifdef LIBRA_RUNTIME_VULKAN
     std::vector<VkImage> shaderSrcImages;
     std::vector<bool> shaderSrcImageTransitioned;
-    std::vector<VmaAllocation> shaderSrcImageAllocations;
+    std::vector<vma86box::VmaAllocation> shaderSrcImageAllocations;
     std::vector<std::vector<VulkanShaderChain>> shaderFilterChains;
 
     std::vector<libra_vk_filter_chain_t> shaderLibraFilterChains;
@@ -125,7 +128,7 @@ private:
     VkImage src_image = nullptr;
     // Optimal copy of src_image to blit from, on devices that can't blit from linear images.
     VkImage blit_src_image = nullptr;
-    VmaAllocation blit_src_allocation = nullptr;
+    vma86box::VmaAllocation blit_src_allocation = nullptr;
 
     int cur_video_filter_method = -1;
 
@@ -137,8 +140,8 @@ private:
     QTimer *osdRenderTimer = nullptr;
     bool was_osd_visible = false;
 
-    VmaAllocator allocator = nullptr;
-    VmaAllocation img_allocation = nullptr;
+    vma86box::VmaAllocator allocator = nullptr;
+    vma86box::VmaAllocation img_allocation = nullptr;
 
     PFN_vkGetPhysicalDeviceFeatures2KHR fn_vkGetPhysicalDeviceFeatures2KHR = nullptr;
 

@@ -736,7 +736,7 @@ void timer_on_auto(pc_timer_t *t, double delay)
     trayTimer = t;
     EXPECT_EQ(delay, trayTime);
 }
-double storage_physics_optical_tray(unsigned, int open, int loaded, int, int)
+double storage_physics_optical_tray(unsigned, int open, int loaded, int, int, unsigned)
 {
     trayTarget = open;
     trayLoad = loaded;

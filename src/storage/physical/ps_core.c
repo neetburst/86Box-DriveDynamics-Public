@@ -84,6 +84,35 @@ int ps_wind_gain(ps_drive *d, double level)
     d->c.wind_gain=level;
     return 1;
 }
+int ps_set_voice(ps_drive *d, const ps_voice_spec *spec)
+{
+    if (!d) return 0;
+    if (!spec) {
+        d->audio.has_custom_voice = 0;
+        memset(&d->audio.custom_voice, 0, sizeof(d->audio.custom_voice));
+        ps_reset(d);
+        return 1;
+    }
+    if (spec->kind >= PS_KIND_COUNT || !RANGE(spec->rpm, 60, 18000) ||
+        !RANGE(spec->finish_mm, .0005, 5) || !RANGE(spec->finish_gain, 0, 2) ||
+        !RANGE(spec->motor, 0, 10) || !RANGE(spec->surface, 0, 10) ||
+        !RANGE(spec->step, 0, 10) || !RANGE(spec->slide, 0, 10))
+        return 0;
+    for (int i = 0; i < 12; i++) {
+        if (!RANGE(spec->hz[i], 20, 24000) || !RANGE(spec->weight[i], -10, 10) ||
+            !RANGE(spec->decay_ms[i], .2, 500))
+            return 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (!RANGE(spec->order[i], 0, 1000) || !RANGE(spec->level[i], -2, 2))
+            return 0;
+    }
+    d->audio.has_custom_voice = 1;
+    d->audio.custom_voice = *spec;
+    d->audio.custom_voice.kind = d->c.kind;
+    ps_reset(d);
+    return 1;
+}
 static void drive_release(ps_drive *d)
 {
     ps_mfm_close(d);
@@ -142,6 +171,8 @@ void ps_reset(ps_drive *d)
     ps_converter *converter=d->converter;
     const char *case_name=d->audio.case_name;
     struct ps_room *room=d->audio.room;
+    const int has_custom_voice=d->audio.has_custom_voice;
+    const ps_voice_spec custom_voice=d->audio.custom_voice;
     ps_surface_destroy(d->audio.surface);
     struct mfm_fw *seagate=d->mfm.seagate;
     struct mini_fw *mini=d->mfm.mini;
@@ -174,17 +205,22 @@ void ps_reset(ps_drive *d)
         (c.kind == PS_HDD || c.kind == PS_ST506 ? .145 : .173);
     d->cmd.radius_mm = d->s.radius = d->step_pos =
         c.kind >= PS_MO ? c.inner_mm : c.outer_mm;
+    d->audio.has_custom_voice=has_custom_voice;
+    d->audio.custom_voice=custom_voice;
     const ps_voice *voice=ps_voice_get(c.profile);
-    if(c.kind>=PS_CD && voice) {
+    if(has_custom_voice) {
+        d->quick_tray=c.kind>=PS_CD && !!custom_voice.quick_tray;
+        d->slim_start=c.kind>=PS_CD && !!custom_voice.slim_start;
+    } else if(c.kind>=PS_CD && voice) {
         d->quick_tray=!strcmp(voice->id,"cd-quicktray") || !strcmp(voice->id,"dvd-quicktray");
         d->slim_start=!strcmp(voice->id,"cd-slim") || !strcmp(voice->id,"dvd-slim");
     }
     if (c.kind>=PS_CD) ps_pickup_init(d);
     d->commutation_sector=-1;
     d->static_preload=1;
-    d->self_bias=voice && !strcmp(voice->id,"seagate-st225");
-    d->index_recal=voice && voice->index_recal;
-    d->single_hall=ps_single_hall(voice);
+    d->self_bias=!has_custom_voice && voice && !strcmp(voice->id,"seagate-st225");
+    d->index_recal=has_custom_voice ? !!custom_voice.index_recal : (voice && voice->index_recal);
+    d->single_hall=has_custom_voice ? !!custom_voice.single_hall : ps_single_hall(voice);
     d->brake_torque=d->index_recal ? .020 :
         voice && !strcmp(voice->id,"miniscribe-8425sa") ? .013 : 0;
     /* Power-off topology. Do not stack a shunt on the spring brake,

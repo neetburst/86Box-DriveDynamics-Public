@@ -416,16 +416,75 @@ order(double phase, double turns_per_sample, double multiplier)
     return h<=.375 ? value : value * clip((.47 - h) / .09, 0, 1);
 }
 
+static const ps_voice *
+resolve_voice(const ps_audio *a, const ps_config *c, ps_voice *tmp)
+{
+    if (a && a->has_custom_voice) {
+        const ps_voice_spec *sv = &a->custom_voice;
+        tmp->id = "custom";
+        tmp->kind = sv->kind;
+        tmp->rpm = sv->rpm;
+        tmp->finish_mm = sv->finish_mm;
+        tmp->finish_gain = sv->finish_gain;
+        memcpy(tmp->hz, sv->hz, sizeof(tmp->hz));
+        memcpy(tmp->weight, sv->weight, sizeof(tmp->weight));
+        memcpy(tmp->decay_ms, sv->decay_ms, sizeof(tmp->decay_ms));
+        memcpy(tmp->order, sv->order, sizeof(tmp->order));
+        memcpy(tmp->level, sv->level, sizeof(tmp->level));
+        tmp->motor = sv->motor;
+        tmp->surface = sv->surface;
+        tmp->step = sv->step;
+        tmp->slide = sv->slide;
+        tmp->soft_carriage = sv->soft_carriage;
+        tmp->index_recal = sv->index_recal;
+        return tmp;
+    }
+    return c->kind>=PS_CD ? NULL : ps_voice_get(c->profile);
+}
+
+int
+ps_audio_default_voice(uint32_t kind, ps_voice_spec *out)
+{
+    static const double finish[PS_KIND_COUNT][2]={
+        {.006,.012}, {.008,.013}, {.145,.009}, {.012,.014},
+        {.055,.009}, {.022,.007}, {.023,.005}, {.023,.005}
+    };
+    if (!out || kind >= PS_KIND_COUNT) return 0;
+    ps_config def;
+    if (!ps_defaults(&def, kind, 48000)) return 0;
+    memset(out, 0, sizeof(*out));
+    out->kind = kind;
+    out->rpm = def.nominal_rpm;
+    out->finish_mm = finish[kind][0];
+    out->finish_gain = finish[kind][1];
+    for (int i = 0; i < PS_AUDIO_MODES; i++) {
+        out->hz[i] = bodies[kind].hz[i];
+        out->weight[i] = 1.0;
+        out->decay_ms[i] = shapes[i].tau_ms;
+    }
+    out->motor = 1.0;
+    out->surface = 1.0;
+    out->step = 1.0;
+    out->slide = 1.0;
+    return 1;
+}
+
 void
 ps_audio_init(ps_audio *a, const ps_config *c)
 {
-    const ps_voice *v = c->kind>=PS_CD ? NULL : ps_voice_get(c->profile);
+    const int has_cv = a->has_custom_voice;
+    const ps_voice_spec cv = a->custom_voice;
+    ps_voice tmp_voice;
     const acoustic_body *body = &bodies[c->kind];
     memset(a, 0, sizeof(*a));
+    a->has_custom_voice = has_cv;
+    a->custom_voice = cv;
+    const ps_voice *v = resolve_voice(a, c, &tmp_voice);
     const char *optical_id=c->kind>=PS_CD ? ps_profile_name(c->profile) : NULL;
-    a->slim=optical_id && (!strcmp(optical_id,"cd-slim") || !strcmp(optical_id,"dvd-slim"));
+    a->slim = has_cv ? (c->kind>=PS_CD && cv.slim_start) :
+              (optical_id && (!strcmp(optical_id,"cd-slim") || !strcmp(optical_id,"dvd-slim")));
     ps_bearing_init(&a->bearing_model,c);
-    a->single_hall=ps_single_hall(v);
+    a->single_hall = has_cv ? !!cv.single_hall : ps_single_hall(v);
     a->count        = c->fidelity == PS_DETAILED ? PS_AUDIO_MODES : 8;
     a->noise_key    = c->seed ^ (UINT32_C(0x9e3779b9) * (c->kind + 1));
     a->rate         = c->sample_rate;
@@ -711,7 +770,8 @@ float
 ps_audio_tick(ps_audio *a, const ps_config *c, const ps_state *s, double field_sq,
               double loader_sound, double loader_kick)
 {
-    const ps_voice *v = c->kind>=PS_CD ? NULL : ps_voice_get(c->profile);
+    ps_voice tmp_voice;
+    const ps_voice *v = resolve_voice(a, c, &tmp_voice);
     const acoustic_body *b = &bodies[c->kind];
     const uint32_t key = (uint32_t) s->frame ^ (uint32_t) (s->frame >> 32) ^ a->noise_key;
     const double rolling_sound=ps_bearing_surface(&a->bearing_model,c,s);

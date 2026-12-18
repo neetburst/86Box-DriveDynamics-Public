@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "model.h"
+#include "voice_profile.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -167,5 +168,63 @@ int main(void)
 
     puts("Multi-device presets (HDD, ST-506, Floppy, CD/DVD, Zip/Jaz, MO, Removable, Tape) passed.");
     puts("WAV-less synthetic profile creation and export passed.");
+
+    /* Custom voice profile validation, persistence (.voice) and C snippet export. */
+    VoiceProfile vp, vp2;
+    memset(&vp,0,sizeof(vp));
+    strcpy(vp.id,"custom-zip-250");
+    vp.config.kind=PS_ZIP;
+    vp.config.sample_rate=48000;
+    vp.config.seed=1;
+    vp.config.fidelity=PS_DETAILED;
+    vp.config.nominal_rpm=2941;
+    vp.config.inertia=3.2e-5;
+    vp.config.voltage=5.0;
+    vp.config.max_current=0.9;
+    vp.config.max_velocity=220.0;
+    vp.config.winding_r=3.2;
+    vp.config.winding_l=0.0008;
+    vp.config.torque_constant=0.014;
+    vp.config.supply_r=0.2;
+    vp.config.inner_mm=16.0;
+    vp.config.outer_mm=44.0;
+    vp.config.track_pitch_mm=0.012;
+    vp.config.pole_pairs=6;
+    vp.config.mounting=0.42;
+    vp.config.wear=0.15;
+    vp.config.imbalance=0.08;
+    vp.config.motor_exposure=0.45;
+    vp.config.wind_gain=0.65;
+    vp.config.balls=7;
+    vp.config.ball_ratio=0.16;
+    vp.config.contact_angle=0.25;
+    vp.voice.kind=PS_ZIP;
+    vp.voice.rpm=2941;
+    vp.voice.finish_mm=0.015;
+    vp.voice.finish_gain=0.018;
+    for(int i=0;i<12;i++){
+        vp.voice.hz[i]=180.0*(i+1);
+        vp.voice.weight[i]=(i&1)?-0.6:0.8;
+        vp.voice.decay_ms[i]=15.0-0.8*i;
+    }
+    for(int i=0;i<6;i++){
+        vp.voice.order[i]=i+1;
+        vp.voice.level[i]=0.2/(i+1);
+    }
+    vp.voice.motor=1.1; vp.voice.surface=0.9; vp.voice.step=1.2; vp.voice.slide=0.75;
+    vp.voice.soft_carriage=1; vp.voice.quick_tray=1;
+    CHECK(voice_profile_valid(&vp));
+    CHECK(voice_profile_save("custom-zip.voice",&vp));
+    CHECK(voice_profile_load("custom-zip.voice",&vp2));
+    CHECK(!strcmp(vp.id,vp2.id) && vp2.config.kind==PS_ZIP && vp2.config.balls==7);
+    CHECK(fabs(vp2.config.nominal_rpm-2941)<1e-9 && fabs(vp2.voice.hz[5]-1080)<1e-9);
+    CHECK(fabs(vp2.voice.order[3]-4)<1e-9 && vp2.voice.soft_carriage==1 && vp2.voice.quick_tray==1);
+    char cbuf[4096];
+    CHECK(voice_profile_format_c(&vp2,cbuf,sizeof(cbuf)));
+    CHECK(strstr(cbuf,"custom-zip-250")!=NULL && strstr(cbuf,"PS_ZIP")!=NULL);
+    vp2.voice.hz[0]=5.0; /* below 20 Hz engine floor */
+    CHECK(!voice_profile_valid(&vp2));
+    CHECK(!voice_profile_save("bad.voice",&vp2));
+    puts("Custom voice profile validation, .voice persistence and C snippet export passed.");
     return 0;
 }

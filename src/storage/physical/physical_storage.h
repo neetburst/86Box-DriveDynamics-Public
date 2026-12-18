@@ -128,6 +128,20 @@ PS_API int ps_defaults(ps_config *config, uint32_t kind, uint32_t rate);
 /* Enumerate with IDs 1,2,... until NULL. Persist the name, not the index. */
 PS_API const char *ps_profile_name(uint32_t id);
 PS_API int ps_profile_config(ps_config *config, const char *name, uint32_t rate);
+/* Custom acoustic voice parameters. Use ps_profile_voice() to inspect any
+ * built-in profile or generic-* family, then ps_set_voice() on a drive. */
+typedef struct ps_voice_spec {
+    uint32_t kind;
+    double rpm;
+    double finish_mm, finish_gain;
+    double hz[12], weight[12], decay_ms[12];
+    double order[6], level[6];
+    double motor, surface, step, slide;
+    int32_t soft_carriage, index_recal, single_hall;
+    int32_t quick_tray, slim_start;
+} ps_voice_spec;
+PS_API int ps_profile_voice(const char *name, ps_voice_spec *out);
+PS_API int ps_set_voice(ps_drive *drive, const ps_voice_spec *spec);
 PS_API ps_drive *ps_create(const ps_config *config);
 PS_API void ps_destroy(ps_drive *drive);
 PS_API int ps_wind_gain(ps_drive *drive, double level);

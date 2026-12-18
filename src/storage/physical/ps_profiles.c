@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ps_profiles.h"
+#include "ps_audio.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -208,6 +209,47 @@ int ps_profile_config(ps_config *c, const char *name, uint32_t rate)
         } else if (!strcmp(name,"quantum-bigfoot")) {
             c->inertia=1.38e-4; c->outer_mm=64; c->inner_mm=26; c->max_velocity=1200;
         }
+        return 1;
+    }
+    return 0;
+}
+
+int ps_profile_voice(const char *name, ps_voice_spec *out)
+{
+    static const struct { const char *name; uint32_t kind; } generics[] = {
+        {"generic-floppy-35", PS_FLOPPY_35}, {"generic-floppy-525", PS_FLOPPY_525},
+        {"generic-hdd", PS_HDD}, {"generic-st506", PS_ST506},
+        {"generic-zip", PS_ZIP}, {"generic-mo", PS_MO},
+        {"generic-cd", PS_CD}, {"generic-dvd", PS_DVD}
+    };
+    if (!name || !out) return 0;
+    for (size_t i = 0; i < sizeof(generics)/sizeof(*generics); i++) {
+        if (!strcmp(name, generics[i].name))
+            return ps_audio_default_voice(generics[i].kind, out);
+    }
+    for (unsigned i = 1; ps_voice_get(i); ++i) {
+        const ps_voice *v = ps_voice_get(i);
+        if (strcmp(v->id, name)) continue;
+        if (!ps_audio_default_voice(v->kind, out)) return 0;
+        out->rpm = v->rpm;
+        if (v->hz[0] > 0) {
+            out->finish_mm = v->finish_mm;
+            out->finish_gain = v->finish_gain;
+            memcpy(out->hz, v->hz, sizeof(out->hz));
+            memcpy(out->weight, v->weight, sizeof(out->weight));
+            memcpy(out->decay_ms, v->decay_ms, sizeof(out->decay_ms));
+            memcpy(out->order, v->order, sizeof(out->order));
+            memcpy(out->level, v->level, sizeof(out->level));
+            out->motor = v->motor;
+            out->surface = v->surface;
+            out->step = v->step;
+            out->slide = v->slide;
+        }
+        out->soft_carriage = v->soft_carriage;
+        out->index_recal = v->index_recal;
+        out->single_hall = ps_single_hall(v);
+        out->quick_tray = !strcmp(v->id, "cd-quicktray") || !strcmp(v->id, "dvd-quicktray");
+        out->slim_start = !strcmp(v->id, "cd-slim") || !strcmp(v->id, "dvd-slim");
         return 1;
     }
     return 0;

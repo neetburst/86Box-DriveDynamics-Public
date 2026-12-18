@@ -64,9 +64,12 @@ typedef struct ps_audio {
     ps_audio_mode stator_flex;
     int           slim;
     uint32_t      noise_key, phase_step;
+    int           has_custom_voice;
+    ps_voice_spec custom_voice;
 } ps_audio;
 
 void  ps_audio_init(ps_audio *a, const ps_config *c);
+int   ps_audio_default_voice(uint32_t kind, ps_voice_spec *out);
 int ps_room_setup(ps_audio *a, const ps_config *c, unsigned enclosure);
 unsigned ps_surface_index(const char *name);
 double ps_room_tick(struct ps_room *room, double direct, double vents);

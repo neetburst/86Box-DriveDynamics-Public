@@ -152,6 +152,20 @@ int main(void)
 
     puts("Smoothing, harmonic conversion, pins, ramp isolation and persistence passed.");
     puts("Scoped tracing, manual edits, exclusions, field validation and repeatable export passed.");
+    /* WAV-less synthetic profile export (x == NULL) and trace rejection. */
+    model_init(&p);
+    model_apply_kind(&p,DL_ZIP);
+    strcpy(p.name,"Synthetic Zip 250");
+    p.labels[p.count++]=(Label){"spinup",0.0,1.5,0,0,0};
+    p.labels[p.count++]=(Label){"point",0.0,0.0,0,0,0};
+    p.labels[p.count++]=(Label){"point",1.5,1.5,p.rpm*p.order/60.0,0,0};
+    p.labels[p.count++]=(Label){"seek",2.0,2.03,0,1200,0};
+    CHECK(!model_trace_range(&p,0,NULL,48000,48000*5,text,sizeof(text)));
+    CHECK(model_export("synthetic-zip.profile",&p,NULL,48000,48000*5,text,sizeof(text)));
+    CHECK(model_save("synthetic-zip.labels",&p) && model_load("synthetic-zip.labels",&q));
+    CHECK(q.kind==DL_ZIP && q.count==4);
+
     puts("Multi-device presets (HDD, ST-506, Floppy, CD/DVD, Zip/Jaz, MO, Removable, Tape) passed.");
+    puts("WAV-less synthetic profile creation and export passed.");
     return 0;
 }

@@ -304,14 +304,15 @@ static int by_time(const void *va,const void *vb)
 }
 static int check(const Project *p,const float *x,int rate,Frame n,char *out,int cap)
 {
-    if(!valid(p) || !x || n<=0 || rate<1000 || rate>768000)
-        return msg(out,cap,"Check the WAV, labels and numeric fields.");
+    (void)x;
+    if(!valid(p) || n<=0 || rate<1000 || rate>768000)
+        return msg(out,cap,"Check the timeline, labels and numeric fields.");
     if(p->outer_mm && p->inner_mm>=p->outer_mm) return msg(out,cap,"Inner radius must be below outer radius.");
     if(p->outer_mm && p->diameter_mm && 2*p->outer_mm>p->diameter_mm)
         return msg(out,cap,"Outer radius exceeds media radius.");
     EACH(i,p) {
         const Label *a=p->labels+i;
-        if(llround(a->end*rate)>n) return msg(out,cap,"Label %d extends beyond this WAV.",i+1);
+        if(llround(a->end*rate)>n) return msg(out,cap,"Label %d extends beyond the timeline length.",i+1);
         if((IS(a,"point") || IS(a,"trace")) && (a->value<0 || a->value>rate*.5 || a->aux<0))
             return msg(out,cap,"Check Hz and order for point %d.",i+1);
     }
@@ -396,6 +397,7 @@ static int follow(Project *p,const Label *range,const float *x,int rate,Frame co
 }
 int model_trace_range(Project *p,int label_index,const float *x,int rate,Frame count,char *out,int cap)
 {
+    if(!x) return msg(out,cap,"Open a WAV recording to trace a ramp.");
     if(!check(p,x,rate,count,out,cap)) return 0;
     if(label_index<0 || label_index>=p->count ||
        !(IS(p->labels+label_index,"spinup") || IS(p->labels+label_index,"spindown")))
@@ -547,7 +549,7 @@ static void event(FILE *f,const Project *p,const Label *a,const float *x,int rat
 {
     Frame begin=llround(a->start*rate),end=llround(a->end*rate),used=0;
     double sum=0,pk=0,band[5]={0},dominant=0,best=0;
-    if(!IS(a,"ignore") && end>begin) {
+    if(x && !IS(a,"ignore") && end>begin) {
         Frame cursor=begin;
         /* Sorted masks may overlap. Walk their union at sample precision. */
         for(int j=0;j<=p->count && cursor<end;j++) {

@@ -100,6 +100,7 @@ static void fft_at(double t){
     for(int i=0;i<=n/2;i++)spectrum[i]=(real[i]*real[i]+imag[i]*imag[i])*16.f/(n*n);
 }
 double recording_peak(double t,double hz){
+    if(!wav.mono)return hz;
     fft_at(t);
     double bin=(double)wav.rate/fft_n;
     int target=(int)round(hz/bin),k=max_i(1,min_i(fft_n/2-1,target));

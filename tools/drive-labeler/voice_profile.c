@@ -49,6 +49,9 @@ int voice_profile_valid(const VoiceProfile *vp)
         !in_range(c->ball_ratio, .02, sin(3.14159265358979323846 / c->balls)) ||
         !in_range(c->contact_angle, 0, 1.3)))
         return 0;
+    if (v->mfm_controller >= PS_MFM_CONTROLLER_COUNT ||
+        (v->self_bias != 0 && v->self_bias != 1))
+        return 0;
     if (!in_range(v->finish_mm, .0005, 5) || !in_range(v->finish_gain, 0, 2) ||
         !in_range(v->motor, 0, 10) || !in_range(v->surface, 0, 10) ||
         !in_range(v->step, 0, 10) || !in_range(v->slide, 0, 10))
@@ -72,7 +75,7 @@ int voice_profile_save(const char *path, const VoiceProfile *vp)
     if (!f) return 0;
     const ps_config *c = &vp->config;
     const ps_voice_spec *v = &vp->voice;
-    fprintf(f, "DRIVE_VOICE 1\n");
+    fprintf(f, "DRIVE_VOICE 2\n");
     fprintf(f, "id %s\n", vp->id);
     fprintf(f, "kind %u\n", c->kind);
     fprintf(f, "motor %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
@@ -87,6 +90,7 @@ int voice_profile_save(const char *path, const VoiceProfile *vp)
     fprintf(f, "flags %d %d %d %d %d\n",
             v->soft_carriage ? 1 : 0, v->index_recal ? 1 : 0, v->single_hall ? 1 : 0,
             v->quick_tray ? 1 : 0, v->slim_start ? 1 : 0);
+    fprintf(f, "mechanism %d %u\n", v->self_bias, v->mfm_controller);
     for (int i = 0; i < 12; i++)
         fprintf(f, "mode %d %.17g %.17g %.17g\n", i, v->hz[i], v->weight[i], v->decay_ms[i]);
     for (int i = 0; i < 6; i++)
@@ -106,7 +110,10 @@ int voice_profile_load(const char *path, VoiceProfile *vp)
     int ok = 0, got_motor = 0, got_mech = 0, got_gains = 0;
     if (!fgets(line, sizeof(line), f)) goto done;
     line[strcspn(line, "\r\n")] = 0;
-    if (strcmp(line, "DRIVE_VOICE 1")) goto done;
+    /* Version 1 custom drives used a generic controller and no self-bias. */
+    const int legacy = !strcmp(line, "DRIVE_VOICE 1");
+    if (!legacy && strcmp(line, "DRIVE_VOICE 2")) goto done;
+    int got_mechanism = 0;
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (!line[0]) continue;
@@ -148,6 +155,12 @@ int voice_profile_load(const char *path, VoiceProfile *vp)
             if (sscanf(line + 6, "%d %d %d %d %d",
                        &v->soft_carriage, &v->index_recal, &v->single_hall, &v->quick_tray, &v->slim_start) != 5)
                 goto done;
+        } else if (!strncmp(line, "mechanism ", 10)) {
+            char extra;
+            if (legacy || got_mechanism ||
+                sscanf(line + 10, "%9d %9u %c", &tmp.voice.self_bias, &tmp.voice.mfm_controller, &extra) != 2)
+                goto done;
+            got_mechanism = 1;
         } else if (!strncmp(line, "mode ", 5)) {
             int idx = -1; double hz, w, d;
             if (sscanf(line + 5, "%d %lf %lf %lf", &idx, &hz, &w, &d) != 4 || idx < 0 || idx >= 12)
@@ -165,7 +178,7 @@ int voice_profile_load(const char *path, VoiceProfile *vp)
     tmp.config.fidelity = PS_DETAILED;
     tmp.voice.kind = tmp.config.kind;
     tmp.voice.rpm = tmp.config.nominal_rpm;
-    if (!ferror(f) && got_motor && got_mech && got_gains && voice_profile_valid(&tmp)) {
+    if (!ferror(f) && (legacy || got_mechanism) && got_motor && got_mech && got_gains && voice_profile_valid(&tmp)) {
         *vp = tmp;
         ok = 1;
     }
@@ -184,18 +197,20 @@ int voice_profile_format_c(const VoiceProfile *vp, char *out, int cap)
     const ps_voice_spec *v = &vp->voice;
     int n = snprintf(out, (size_t)cap,
         "/* ps_profiles.c voice entry */\n"
-        "{ \"%s\", %s, %.6g, %.6g, %.6g,\n"
-        "  {%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g},\n"
-        "  {%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g},\n"
-        "  {%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g},\n"
-        "  {%.6g,%.6g,%.6g,%.6g,%.6g,%.6g}, {%.6g,%.6g,%.6g,%.6g,%.6g,%.6g},\n"
-        "  %.6g, %.6g, %.6g, %.6g, %d, %d },\n\n"
+        "{ \"%s\", %s, %.17g, %.17g, %.17g,\n"
+        "  {%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g},\n"
+        "  {%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g},\n"
+        "  {%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g},\n"
+        "  {%.17g,%.17g,%.17g,%.17g,%.17g,%.17g}, {%.17g,%.17g,%.17g,%.17g,%.17g,%.17g},\n"
+        "  %.17g, %.17g, %.17g, %.17g, %d, %d,\n"
+        "  .single_hall = %d, .quick_tray = %d, .slim_start = %d,\n"
+        "  .self_bias = %d, .mfm_controller = %u },\n\n"
         "/* ps_profile_config() overrides */\n"
-        "c->inertia=%.6g; c->voltage=%.6g; c->max_current=%.6g; c->max_velocity=%.6g;\n"
-        "c->winding_r=%.6g; c->winding_l=%.6g; c->torque_constant=%.6g; c->supply_r=%.6g;\n"
-        "c->inner_mm=%.6g; c->outer_mm=%.6g; c->track_pitch_mm=%.6g; c->pole_pairs=%.6g;\n"
-        "c->mounting=%.6g; c->wear=%.6g; c->imbalance=%.6g; c->motor_exposure=%.6g; c->wind_gain=%.6g;\n"
-        "c->balls=%u; c->ball_ratio=%.6g; c->contact_angle=%.6g;\n",
+        "c->inertia=%.17g; c->voltage=%.17g; c->max_current=%.17g; c->max_velocity=%.17g;\n"
+        "c->winding_r=%.17g; c->winding_l=%.17g; c->torque_constant=%.17g; c->supply_r=%.17g;\n"
+        "c->inner_mm=%.17g; c->outer_mm=%.17g; c->track_pitch_mm=%.17g; c->pole_pairs=%.17g;\n"
+        "c->mounting=%.17g; c->wear=%.17g; c->imbalance=%.17g; c->motor_exposure=%.17g; c->wind_gain=%.17g;\n"
+        "c->balls=%u; c->ball_ratio=%.17g; c->contact_angle=%.17g;\n",
         vp->id, kind_names[c->kind], c->nominal_rpm, v->finish_mm, v->finish_gain,
         v->hz[0],v->hz[1],v->hz[2],v->hz[3],v->hz[4],v->hz[5],v->hz[6],v->hz[7],v->hz[8],v->hz[9],v->hz[10],v->hz[11],
         v->weight[0],v->weight[1],v->weight[2],v->weight[3],v->weight[4],v->weight[5],v->weight[6],v->weight[7],v->weight[8],v->weight[9],v->weight[10],v->weight[11],
@@ -203,6 +218,7 @@ int voice_profile_format_c(const VoiceProfile *vp, char *out, int cap)
         v->order[0],v->order[1],v->order[2],v->order[3],v->order[4],v->order[5],
         v->level[0],v->level[1],v->level[2],v->level[3],v->level[4],v->level[5],
         v->motor, v->surface, v->step, v->slide, v->soft_carriage ? 1 : 0, v->index_recal ? 1 : 0,
+        !!v->single_hall, !!v->quick_tray, !!v->slim_start, v->self_bias, v->mfm_controller,
         c->inertia, c->voltage, c->max_current, c->max_velocity,
         c->winding_r, c->winding_l, c->torque_constant, c->supply_r,
         c->inner_mm, c->outer_mm, c->track_pitch_mm, c->pole_pairs,

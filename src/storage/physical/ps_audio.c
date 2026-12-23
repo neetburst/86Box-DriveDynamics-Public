@@ -437,6 +437,11 @@ resolve_voice(const ps_audio *a, const ps_config *c, ps_voice *tmp)
         tmp->slide = sv->slide;
         tmp->soft_carriage = sv->soft_carriage;
         tmp->index_recal = sv->index_recal;
+        tmp->single_hall = sv->single_hall;
+        tmp->quick_tray = sv->quick_tray;
+        tmp->slim_start = sv->slim_start;
+        tmp->self_bias = sv->self_bias;
+        tmp->mfm_controller = sv->mfm_controller;
         return tmp;
     }
     return c->kind>=PS_CD ? NULL : ps_voice_get(c->profile);

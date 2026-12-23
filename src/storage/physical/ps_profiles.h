@@ -10,7 +10,9 @@ typedef struct ps_voice {
     double hz[12], weight[12], decay_ms[12];
     double order[6], level[6];  /* multiples of shaft frequency and relative amplitudes */
     double motor, surface, step, slide;
-    int soft_carriage, index_recal;
+    int soft_carriage, index_recal, single_hall, quick_tray, slim_start;
+    int self_bias;
+    uint32_t mfm_controller;
 } ps_voice;
 const ps_voice *ps_voice_get(uint32_t profile);
 int ps_single_hall(const ps_voice *v);

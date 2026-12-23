@@ -46,12 +46,14 @@ The player loads `drivedynamics.dll` beside `drive-labeler.exe` and runs at 48 k
 
 Open the **Voice** tab (or click **Customize…** beside the Play voice selector) to build custom mechanical and acoustic profiles with the same intricacy as the built-in DriveDynamics voices:
 
-* **Clone any starting point**: pick any built-in profile or generic family under **Start from** and click **Clone** to load all of its real engine parameters (spindle electrical model, geometry, rolling bearing geometry, 5 mechanism flags, 6 radiation/finish gains, 12 structural resonance modes, and 6 shaft harmonic orders).
+* **Clone any starting point**: pick any built-in profile or generic family under **Start from** and click **Clone** to load all of its real engine parameters (spindle electrical model, geometry, rolling bearing geometry, MFM controller, 6 mechanism flags, 6 radiation/finish gains, 12 structural resonance modes, and 6 shaft harmonic orders).
 * **Full parameter editing**:
-  * **Motor & Mech**: nominal RPM, rotor inertia, bus voltage, max current, winding R/L, torque constant, supply R, pole pairs, max actuator velocity, inner/outer radius, track pitch, mounting, wear, imbalance, motor exposure, airflow gain, rolling bearing ball count/ratio/contact angle, and flags (`Soft carriage`, `Index recalibration`, `Single Hall sensor`, `Quick tray`, `Slim start`).
+  * **Motor & Mech**: nominal RPM, rotor inertia, bus voltage, max current, winding R/L, torque constant, supply R, pole pairs, max actuator velocity, inner/outer radius, track pitch, mounting, wear, imbalance, motor exposure, airflow gain, rolling bearing ball count/ratio/contact angle, and flags (`Soft carriage`, `Index recalibration`, `Single Hall sensor`, `Quick tray`, `Slim start`, `Self-bias braking`).
   * **Modes (12)**: 12 modal resonators (`Freq Hz`, `Weight`, `Decay ms`) plus motor/surface/step/slide/finish gains, with quick `Sort by Hz` and `Hz ×0.95` / `Hz ×1.05` tuning tools.
   * **Orders (6)**: 6 shaft harmonic orders (`Order ×shaft`, `Level`) with live computed `Hz @ RPM`.
 * **Live audition, library & C export**: click **Use & test** to audition your custom voice immediately through `drivedynamics.dll` (`ps_set_voice()`), **Save** to store it in `voices/<id>.voice` so it appears directly in the Play voice dropdown, **Import/Export .voice…** (or drop a `.voice` file on the window) to share profiles, or **Copy C snippet** to copy a ready-to-paste `ps_profiles.c` voice entry and config block.
+
+Use Drive Labeler with the matching ABI 6 library. Version 2 `.voice` files store the brake and controller independently of the voice ID. An edited cylinder count that no longer matches the controller uses generic stepping. Version 1 files retain their original generic controller and disabled self-bias. To recover the stock ST-225 behavior for a legacy clone, select **Seagate ST-225** under **MFM controller**, enable **Self-bias braking** and save.
 
 ## Export a ramp to WAV and CSV
 

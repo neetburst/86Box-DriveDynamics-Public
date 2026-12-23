@@ -37,7 +37,7 @@ static const ps_voice voices[] = {
       {1,-.66,.68,1.3,-1.1,1,.77,.53,.7,.62,-.51,.45},
       {20,12,10,9,8,7,5,4,7,8,4,5},
       {13,24,26,27,28,47},{.005,.002,.003,.0035,.009,.003},
-      .16,.52,.68,.74,0,0 },
+      .16,.52,.68,.74,0,0, .mfm_controller = PS_MFM_M8425 },
     { "quantum-bigfoot",PS_HDD,3600,.107,.010,
       {186,410,952,1710,2555,3149,3890,4373,3664,4019,4147,4409},
       {1,.9,.93,.9,.7,.7,.6,.51,.5,.5,.5,.42},
@@ -63,7 +63,7 @@ static const ps_voice voices[] = {
       {1.6,-.75,.6,.51,-.72,.68,.71,.44,.33,.34,-.35,.24},
       {16,13,9,7,6,6,5,4,9,7,4,4},
       {1,4,8,16,20,28},{0,.005,.0025,.0012,.0038,.0011},
-      .19,.58,.55,.72,0,0 },
+      .19,.58,.55,.72,0,0, .single_hall = 1, .self_bias = 1, .mfm_controller = PS_MFM_ST225 },
     /* Documented ST-506 timing. Housing and motor acoustics estimated
      * from the full-height family, not a transfer measurement. */
     { "seagate-st506-early",PS_ST506,3600,.010,.009,
@@ -71,14 +71,14 @@ static const ps_voice voices[] = {
       {1.2,-.68,1.3,.74,-.88,.84,.83,-.69,.55,.58,-.52,.49},
       {26,19,12,10,9,8,7,5,12,7,6,4},
       {1,4,13,18,40,58},{.017,.003,.004,.004,.003,.002},
-      .39,.80,.36,.63,0,1 },
+      .39,.80,.36,.63,0,1, .single_hall = 1 },
     /* Playback-derived peaks. 60 Hz ambient components are ambiguous. */
     { "seagate-st506",PS_ST506,3582,.012,.003,
       {126,510,635,886,1080,1650,2420,3300,460,1520,1910,4180},
       {.31,.74,-1.05,.65,.59,-.84,.49,.5,.53,-.42,.51,.45},
       {15,6,9,7,8,7,6,4,9,5,7,4},
       {1,2,4,8,12,16},{.002,.0008,.0018,.0006,.0007,.0015},
-      .10,.82,.036,.13,0,1 },
+      .10,.82,.036,.13,0,1, .single_hall = 1 },
     { "miniscribe-35-1988",PS_ST506,3600,.022,.011,
       {228,293,391,456,717,1043,2084,2318,316,481,643,2037},
       {1.32,-1.34,1.48,-.80,.52,.39,.66,.54,.42,-.45,.42,.49},
@@ -100,33 +100,32 @@ static const ps_voice voices[] = {
       {.48,.78,-.91,.73,.60,-.81,.55,.49,.5,-.4,.51,.46},
       {19,8,11,8,8,7,6,5,11,6,8,4},
       {1,2,4,8,12,16},{.003,.001,.002,.001,.001,.0014},
-      .16,.76,.14,.27,0,0 },
+      .16,.76,.14,.27,0,0, .mfm_controller = PS_MFM_ST412 },
     { "seagate-st251",PS_ST506,3600,.018,.014,
       {505,950,840,1150,2400,3330,2210,1560,680,952,2260,2820},
       {1.12,-.71,.75,.66,-.74,.61,.72,.44,.33,.42,-.45,.31},
       {17,12,8,9,6,6,5,4,10,7,6,4},
       {1,18,13,56,40,44},{.012,.003,.004,.002,.003,.002},
-      .18,.46,.39,.57,0,0 },
+      .18,.46,.39,.57,0,0, .mfm_controller = PS_MFM_ST251 },
     { "miniscribe-4020",PS_ST506,3600,.016,.009,
       {158,418,696,891,1193,1667,2120,3125,536,1324,1912,3960},
       {.53,.81,-.86,.63,.54,-.74,.56,.52,.33,-.46,.57,.48},
       {18,10,9,8,7,6,5,6,8,6,7,4},
       {1,4,8,12,18,36},{.008,.003,.0022,.0035,.0029,.002},
-      .21,.61,.32,.49,0,0 },
+      .21,.61,.32,.49,0,0, .mfm_controller = PS_MFM_M4020 },
     /* Optical mechanisms retain their medium's acoustic body. These
      * IDs select the loader or spindle controller independently. */
-    { .id="cd-quicktray", .kind=PS_CD, .rpm=480 },
-    { .id="dvd-quicktray", .kind=PS_DVD, .rpm=1389 },
-    { .id="cd-slim", .kind=PS_CD, .rpm=480 },
-    { .id="dvd-slim", .kind=PS_DVD, .rpm=1389 }
+    { .id="cd-quicktray", .kind=PS_CD, .rpm=480, .quick_tray = 1 },
+    { .id="dvd-quicktray", .kind=PS_DVD, .rpm=1389, .quick_tray = 1 },
+    { .id="cd-slim", .kind=PS_CD, .rpm=480, .slim_start = 1 },
+    { .id="dvd-slim", .kind=PS_DVD, .rpm=1389, .slim_start = 1 }
 };
 /* One Hall channel switches the two windings at both signal edges.
  * The ST-225 changes the connection, not the angular spacing (OEM
  * manual rev F, 8.2). This is independent of the homing algorithm. */
 int ps_single_hall(const ps_voice *v)
 {
-    return v && (!strcmp(v->id,"seagate-st506") || !strcmp(v->id,"seagate-st506-early") ||
-                 !strcmp(v->id,"seagate-st225"));
+    return v && v->single_hall;
 }
 const ps_voice *ps_voice_get(uint32_t id)
 {
@@ -248,8 +247,10 @@ int ps_profile_voice(const char *name, ps_voice_spec *out)
         out->soft_carriage = v->soft_carriage;
         out->index_recal = v->index_recal;
         out->single_hall = ps_single_hall(v);
-        out->quick_tray = !strcmp(v->id, "cd-quicktray") || !strcmp(v->id, "dvd-quicktray");
-        out->slim_start = !strcmp(v->id, "cd-slim") || !strcmp(v->id, "dvd-slim");
+        out->quick_tray = v->quick_tray;
+        out->slim_start = v->slim_start;
+        out->self_bias = v->self_bias;
+        out->mfm_controller = v->mfm_controller;
         return 1;
     }
     return 0;

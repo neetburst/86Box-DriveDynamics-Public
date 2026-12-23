@@ -413,7 +413,8 @@ public:
     QLineEdit *vMech[9];    /* max_velocity, inner_mm, outer_mm, track_pitch_mm, mounting, wear, imbalance, motor_exposure, wind_gain */
     QSpinBox *vBalls=new QSpinBox;
     QLineEdit *vBallRatio=new QLineEdit,*vContactAngle=new QLineEdit;
-    QCheckBox *vFlags[5];   /* soft_carriage, index_recal, single_hall, quick_tray, slim_start */
+    QCheckBox *vFlags[6];
+    QComboBox *vController=new QComboBox;
     QLineEdit *vGains[6];   /* motor, surface, step, slide, finish_mm, finish_gain */
     QTableWidget *vModes=new QTableWidget(12,3);
     QTableWidget *vOrders=new QTableWidget(6,3);
@@ -777,8 +778,16 @@ public:
         mml->addWidget(gBear);
 
         auto *gFlags=new QGroupBox("Mechanism flags");auto *fl=new QGridLayout(gFlags);
-        QStringList flagNames={"Soft carriage","Index recalibration","Single Hall sensor","Quick tray","Slim start"};
-        for(int i=0;i<5;i++){vFlags[i]=new QCheckBox(flagNames[i]);fl->addWidget(vFlags[i],i/2,i%2);}
+        const QStringList flagNames={"Soft carriage","Index recalibration","Single Hall sensor","Quick tray","Slim start","Self-bias braking"};
+        for(int i=0;i<flagNames.size();i++){vFlags[i]=new QCheckBox(flagNames[i]);fl->addWidget(vFlags[i],i/2,i%2);}
+        vController->addItem("Generic",PS_MFM_GENERIC);
+        vController->addItem("Seagate ST-412",PS_MFM_ST412);
+        vController->addItem("Seagate ST-225",PS_MFM_ST225);
+        vController->addItem("Seagate ST-251",PS_MFM_ST251);
+        vController->addItem("MiniScribe 4020",PS_MFM_M4020);
+        vController->addItem("MiniScribe 8425",PS_MFM_M8425);
+        fl->addWidget(new QLabel("MFM controller"),3,0);
+        fl->addWidget(vController,3,1);
         mml->addWidget(gFlags);
         mml->addStretch();
         mmScroll->setWidget(mmPage);
@@ -847,7 +856,10 @@ public:
         connect(impBtn,&QPushButton::clicked,this,[this]{importVoiceDialog();});
         connect(expBtn,&QPushButton::clicked,this,[this]{exportVoiceDialog();});
         connect(copyCBtn,&QPushButton::clicked,this,[this]{copyVoiceCSnippet();});
+        connect(vController,&QComboBox::currentIndexChanged,this,[this]{markDesignerEdited();});
         connect(vKind,&QComboBox::currentIndexChanged,this,[this](int k){
+            vController->setEnabled(k==PS_ST506);
+            vFlags[5]->setEnabled(k==PS_ST506 || k==PS_HDD);
             tabs->setTabIcon(3,kindIcon(psKindToDl(k)));
             markDesignerEdited();
         });
@@ -857,7 +869,7 @@ public:
         connect(vBalls,&QSpinBox::valueChanged,this,[this]{markDesignerEdited();});
         connect(vBallRatio,&QLineEdit::editingFinished,this,[this]{markDesignerEdited();});
         connect(vContactAngle,&QLineEdit::editingFinished,this,[this]{markDesignerEdited();});
-        for(int i=0;i<5;i++)connect(vFlags[i],&QCheckBox::toggled,this,[this]{markDesignerEdited();});
+        for(auto *flag:vFlags)connect(flag,&QCheckBox::toggled,this,[this]{markDesignerEdited();});
         for(int i=0;i<6;i++)connect(vGains[i],&QLineEdit::editingFinished,this,[this]{markDesignerEdited();});
         connect(vModes,&QTableWidget::itemChanged,this,[this]{if(!voiceBusy)markDesignerEdited();});
         connect(vOrders,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *it){
@@ -888,24 +900,27 @@ public:
         const ps_config &c=vp.config;
         const ps_voice_spec &v=vp.voice;
         double mv[9]={c.nominal_rpm,c.inertia,c.voltage,c.max_current,c.winding_r,c.winding_l,c.torque_constant,c.supply_r,c.pole_pairs};
-        for(int i=0;i<9;i++)vMotor[i]->setText(fmtG(mv[i],8));
+        for(int i=0;i<9;i++)vMotor[i]->setText(fmtG(mv[i],QLocale::FloatingPointShortest));
         double mev[9]={c.max_velocity,c.inner_mm,c.outer_mm,c.track_pitch_mm,c.mounting,c.wear,c.imbalance,c.motor_exposure,c.wind_gain};
-        for(int i=0;i<9;i++)vMech[i]->setText(fmtG(mev[i],8));
+        for(int i=0;i<9;i++)vMech[i]->setText(fmtG(mev[i],QLocale::FloatingPointShortest));
         vBalls->setValue(int(c.balls));
-        vBallRatio->setText(fmtG(c.ball_ratio,8));
-        vContactAngle->setText(fmtG(c.contact_angle,8));
-        int fl[5]={v.soft_carriage,v.index_recal,v.single_hall,v.quick_tray,v.slim_start};
-        for(int i=0;i<5;i++)vFlags[i]->setChecked(fl[i]!=0);
+        vBallRatio->setText(fmtG(c.ball_ratio,QLocale::FloatingPointShortest));
+        vContactAngle->setText(fmtG(c.contact_angle,QLocale::FloatingPointShortest));
+        const int fl[]={v.soft_carriage,v.index_recal,v.single_hall,v.quick_tray,v.slim_start,v.self_bias};
+        for(int i=0;i<6;i++)vFlags[i]->setChecked(fl[i]!=0);
+        vController->setCurrentIndex(vController->findData(int(v.mfm_controller)));
+        vController->setEnabled(c.kind==PS_ST506);
+        vFlags[5]->setEnabled(c.kind==PS_ST506 || c.kind==PS_HDD);
         double gv[6]={v.motor,v.surface,v.step,v.slide,v.finish_mm,v.finish_gain};
-        for(int i=0;i<6;i++)vGains[i]->setText(fmtG(gv[i],8));
+        for(int i=0;i<6;i++)vGains[i]->setText(fmtG(gv[i],QLocale::FloatingPointShortest));
         for(int i=0;i<12;i++){
-            vModes->item(i,0)->setText(fmtG(v.hz[i],7));
-            vModes->item(i,1)->setText(fmtG(v.weight[i],7));
-            vModes->item(i,2)->setText(fmtG(v.decay_ms[i],7));
+            vModes->item(i,0)->setText(fmtG(v.hz[i],QLocale::FloatingPointShortest));
+            vModes->item(i,1)->setText(fmtG(v.weight[i],QLocale::FloatingPointShortest));
+            vModes->item(i,2)->setText(fmtG(v.decay_ms[i],QLocale::FloatingPointShortest));
         }
         for(int i=0;i<6;i++){
-            vOrders->item(i,0)->setText(fmtG(v.order[i],7));
-            vOrders->item(i,1)->setText(fmtG(v.level[i],7));
+            vOrders->item(i,0)->setText(fmtG(v.order[i],QLocale::FloatingPointShortest));
+            vOrders->item(i,1)->setText(fmtG(v.level[i],QLocale::FloatingPointShortest));
         }
         voiceBusy=false;
         refreshOrderHzColumn();
@@ -985,6 +1000,8 @@ public:
         v.single_hall=vFlags[2]->isChecked()?1:0;
         v.quick_tray=vFlags[3]->isChecked()?1:0;
         v.slim_start=vFlags[4]->isChecked()?1:0;
+        v.self_bias=(c.kind==PS_ST506 || c.kind==PS_HDD) && vFlags[5]->isChecked();
+        if(c.kind==PS_ST506)v.mfm_controller=vController->currentData().toUInt();
         for(int i=0;i<12;i++){
             if(!parseNum(vModes->item(i,0)->text(),v.hz[i])||v.hz[i]<20||v.hz[i]>24000)
                 return QString("Mode %1 frequency must be between 20 and 24000 Hz.").arg(i+1);

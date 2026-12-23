@@ -93,7 +93,9 @@ int ps_set_voice(ps_drive *d, const ps_voice_spec *spec)
         ps_reset(d);
         return 1;
     }
-    if (spec->kind >= PS_KIND_COUNT || !RANGE(spec->rpm, 60, 18000) ||
+    if (spec->mfm_controller >= PS_MFM_CONTROLLER_COUNT ||
+        (spec->self_bias != 0 && spec->self_bias != 1) ||
+        spec->kind >= PS_KIND_COUNT || !RANGE(spec->rpm, 60, 18000) ||
         !RANGE(spec->finish_mm, .0005, 5) || !RANGE(spec->finish_gain, 0, 2) ||
         !RANGE(spec->motor, 0, 10) || !RANGE(spec->surface, 0, 10) ||
         !RANGE(spec->step, 0, 10) || !RANGE(spec->slide, 0, 10))
@@ -174,6 +176,7 @@ void ps_reset(ps_drive *d)
     const int has_custom_voice=d->audio.has_custom_voice;
     const ps_voice_spec custom_voice=d->audio.custom_voice;
     ps_surface_destroy(d->audio.surface);
+    const uint32_t previous_controller=d->mfm_controller;
     struct mfm_fw *seagate=d->mfm.seagate;
     struct mini_fw *mini=d->mfm.mini;
     const ps_scsi scsi=d->scsi;
@@ -212,13 +215,16 @@ void ps_reset(ps_drive *d)
         d->quick_tray=c.kind>=PS_CD && !!custom_voice.quick_tray;
         d->slim_start=c.kind>=PS_CD && !!custom_voice.slim_start;
     } else if(c.kind>=PS_CD && voice) {
-        d->quick_tray=!strcmp(voice->id,"cd-quicktray") || !strcmp(voice->id,"dvd-quicktray");
-        d->slim_start=!strcmp(voice->id,"cd-slim") || !strcmp(voice->id,"dvd-slim");
+        d->quick_tray=voice->quick_tray;
+        d->slim_start=voice->slim_start;
     }
     if (c.kind>=PS_CD) ps_pickup_init(d);
     d->commutation_sector=-1;
     d->static_preload=1;
-    d->self_bias=!has_custom_voice && voice && !strcmp(voice->id,"seagate-st225");
+    d->self_bias=(c.kind==PS_HDD || c.kind==PS_ST506) &&
+                 (has_custom_voice ? custom_voice.self_bias : voice && voice->self_bias);
+    d->mfm_controller=has_custom_voice ? custom_voice.mfm_controller :
+                      voice ? voice->mfm_controller : PS_MFM_GENERIC;
     d->index_recal=has_custom_voice ? !!custom_voice.index_recal : (voice && voice->index_recal);
     d->single_hall=has_custom_voice ? !!custom_voice.single_hall : ps_single_hall(voice);
     d->brake_torque=d->index_recal ? .020 :
@@ -259,7 +265,12 @@ void ps_reset(ps_drive *d)
     if (scsi.model) {
         d->scsi=scsi;
         ps_scsi_reset(d);
-    } else ps_mfm_init(d);
+    } else {
+        /* A firmware image belongs to one controller, even on a voice swap. */
+        if ((seagate || mini) && previous_controller!=d->mfm_controller)
+            ps_mfm_close(d);
+        ps_mfm_init(d);
+    }
 }
 int ps_get_state(const ps_drive *d, ps_state *s)
 {
